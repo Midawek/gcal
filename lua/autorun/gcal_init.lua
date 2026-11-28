@@ -254,8 +254,7 @@ if CLIENT then
 
         local menu = GCAL.Menu
         local colors = menu.Colors
-        local colBg, colPanel, colPanelSoft, colHeader = colors.Bg, colors.Panel, colors.PanelSoft, colors.Header
-        local colLine, colText, colMuted, colAccent = colors.Line, colors.Text, colors.Muted, colors.Accent
+        local colPanelSoft, colText, colMuted, colAccent = colors.PanelSoft, colors.Text, colors.Muted, colors.Accent
         local colWarn, colBad = colors.Warn, colors.Bad
 
         local lines = {
@@ -293,21 +292,13 @@ if CLIENT then
 
         local frame = vgui.Create("DFrame")
         conflictPopupFrame = frame
-        frame:SetTitle("")
         frame:SetSize(math.min(ScrW() - 80, 760), math.min(ScrH() - 70, 680))
         frame:Center()
         frame:MakePopup()
         frame:SetSizable(false)
         frame:SetDraggable(true)
-        frame.StartTime = SysTime()
-        if IsValid(frame.btnMinim) then
-            frame.btnMinim:SetVisible(false)
-            frame.btnMinim:SetEnabled(false)
-        end
-        if IsValid(frame.btnMaxim) then
-            frame.btnMaxim:SetVisible(false)
-            frame.btnMaxim:SetEnabled(false)
-        end
+        menu.StyleFrame(frame, 92)
+        frame.GCALBlurStart = SysTime()
         frame.OnClose = function()
             if IsValid(dim) then
                 dim:Remove()
@@ -316,17 +307,7 @@ if CLIENT then
             conflictPopupDim = nil
         end
 
-        function frame:Paint(w, h)
-            menu.UpdateAccent()
-            Derma_DrawBackgroundBlur(self, self.StartTime)
-            draw.RoundedBox(0, 0, 0, w, h, colBg)
-            draw.RoundedBox(0, 1, 1, w - 2, h - 2, colPanel)
-            draw.RoundedBox(0, 1, 1, w - 2, 92, colHeader)
-            menu.PaintPrideLine(10, 0, w - 20, menu.PrideEnabled() and 3 or 1)
-            surface.SetDrawColor(colLine)
-            surface.DrawOutlinedRect(0, 0, w, h, 1)
-            surface.DrawLine(16, 92, w - 16, 92)
-
+        function frame:GCALPaintHeader(w)
             local titleX = menu.DrawHeaderLogo(16)
 
             menu.DrawPrideTitle(self, "GCAL Conflict Warning", "GCAL.Menu.Title", titleX, 15, colText)
@@ -336,22 +317,16 @@ if CLIENT then
             )
 
             local pillText = tostring((hasLegacyFile and 1 or 0) + #mountedConflicts) .. " detected"
-            menu.PaintPill(w - 124, 18, 98, 22, colWarn, pillText)
+            menu.PaintPill(w - 124, 34, 98, 22, colWarn, pillText)
         end
 
         local content = vgui.Create("DScrollPanel", frame)
         content:Dock(FILL)
         content:DockMargin(16, 108, 16, 104)
+        content:GetCanvas():DockPadding(0, 0, 6, 0)
+        menu.StyleScrollBar(content)
 
-        local bar = content:GetVBar()
-        bar:SetWide(5)
-        bar.Paint = nil
-        bar.btnUp.Paint = nil
-        bar.btnDown.Paint = nil
-        bar.btnGrip.Paint = function(_, w, h)
-            draw.RoundedBox(3, 0, 0, w, h, Color(colAccent.r, colAccent.g, colAccent.b, 115))
-        end
-
+        local rowTall = menu.RowTall
         for _, line in ipairs(lines) do
             if line == "" then
                 local spacer = content:Add("DPanel")
@@ -361,14 +336,14 @@ if CLIENT then
             else
                 local row = content:Add("DPanel")
                 row:Dock(TOP)
-                row:DockMargin(0, 0, 0, 6)
-                row:SetTall(34)
+                row:DockMargin(0, 0, 0, menu.RowGap)
+                row:SetTall(rowTall)
                 row.GCALText = line
                 row.GCALAccent = string.StartsWith(line, " - ") and colMuted or colWarn
 
                 local label = vgui.Create("DLabel", row)
                 label:Dock(FILL)
-                label:DockMargin(19, 7, 10, 7)
+                label:DockMargin(19, 6, 10, 6)
                 label:SetWrap(true)
                 label:SetAutoStretchVertical(true)
                 label:SetFont("GCAL.Menu.Body")
@@ -378,7 +353,7 @@ if CLIENT then
                 row.PerformLayout = function(self, w)
                     label:SetWide(math.max(w - 29, 1))
                     label:SizeToContentsY()
-                    self:SetTall(math.max(34, label:GetTall() + 14))
+                    self:SetTall(math.max(rowTall, label:GetTall() + 12))
                 end
 
                 row.Paint = function(self, w, h)
@@ -414,17 +389,14 @@ if CLIENT then
         closeButton:Dock(BOTTOM)
         closeButton:DockMargin(16, 0, 16, 16)
 
-        local suppressCheck = vgui.Create("DCheckBoxLabel", frame)
-        suppressCheck:Dock(BOTTOM)
-        suppressCheck:DockMargin(18, 0, 16, 8)
-        suppressCheck:SetTall(24)
-        suppressCheck:SetText("Do not show this popup again")
-        suppressCheck:SetTextColor(colMuted)
-        suppressCheck:SetFont("GCAL.Menu.Body")
-        suppressCheck:SetChecked(not ConflictPopupEnabled())
-        suppressCheck.OnChange = function(_, checked)
-            RunConsoleCommand("gcal_conflict_popup", checked and "0" or "1")
-        end
+        local startupToggle = menu.MakeToggle(frame, "set:conflict_popup", "Show this warning on startup",
+            ConflictPopupEnabled(), function(self)
+                local enable = self.GCALLed < 0.5
+                RunConsoleCommand("gcal_conflict_popup", enable and "1" or "0")
+                self.GCALLed = enable and 1 or 0
+            end)
+        startupToggle:Dock(BOTTOM)
+        startupToggle:DockMargin(16, 0, 16, 8)
 
         return frame
     end
