@@ -357,9 +357,9 @@ local ROW_TALL = 30
 local ROW_GAP = 4
 
 surface.CreateFont("GCAL.Menu.Title", {
-    font = "Trebuchet24",
+    font = "Coolvetica",
     size = 26,
-    weight = 900,
+    weight = 500,
     extended = true
 })
 
