@@ -212,6 +212,7 @@ function VManip:Remove()
         hook.Run("VManipPreRemove", self:GetCurrentAnim())
     end
 
+    VManip.QueuedAnim = nil
     GCAL:StopTrack(LEGACY_TRACK)
 end
 
@@ -265,11 +266,14 @@ function VManip:QuitHolding(animtostop)
     if track then
         if hook.Run("VManipPreHoldQuit", track.name, animtostop) == false then return end
         if (not animtostop and not track.preventQuit) or track.name == animtostop then
+            local alreadyQuit = track.holdQuit
             track.holdQuit = true
             VManip.HoldQuit = true
             if track.segmented then track.lastSegment = true end
             hook.Run("VManipHoldQuit", track.name, animtostop)
-            hook.Run("GCALHoldQuit", LEGACY_TRACK, track.name, animtostop)
+            if not alreadyQuit then
+                hook.Run("GCALHoldQuit", LEGACY_TRACK, track.name, animtostop)
+            end
         end
         if VManip.QueuedAnim == animtostop then VManip.QueuedAnim = nil end
     end
@@ -318,13 +322,10 @@ function VMLegs:RegisterAnim(arg1, arg2, arg3)
         group_name = LEGS_TRACK,
         forwardboost = data.forwardboost or 0,
         upwardboost = data.upwardboost or 0,
-        sequence = name
+        sequence = name,
+        thirdperson = false,
+        cambone = false
     })
-end
-
-function VMLegs:PlayAnim(name)
-    if not CLIENT then return false end
-    return GCAL:Play("legs_" .. name, LEGS_TRACK)
 end
 
 function VMLegs:IsActive()
@@ -387,11 +388,13 @@ local importedFileSet = {}
 local function GCAL_ImportLegacy()
     local path = "vmanip/anims/"
     local files = file.Find(path .. "*.lua", "LUA")
+    local imported = 0
 
     for _, v in ipairs(files) do
         local fullPath = path .. v
         if not importedFileSet[fullPath] then
             importedFileSet[fullPath] = true
+            imported = imported + 1
             table.insert(GCAL.ImportedFiles, fullPath)
             if SERVER then
                 AddCSLuaFile(fullPath)
@@ -403,8 +406,8 @@ local function GCAL_ImportLegacy()
         end
     end
 
-    if CLIENT then
-        MsgC(Color(0, 255, 0), "[GCAL] Loaded legacy animations from " .. #files .. " files! :3\n")
+    if CLIENT and imported > 0 then
+        MsgC(Color(0, 255, 0), "[GCAL] Loaded legacy animations from " .. imported .. " files! :3\n")
     end
 end
 

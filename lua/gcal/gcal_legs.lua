@@ -59,12 +59,15 @@ end
 
 function VMLegs:PlayAnim(name)
     if not CLIENT then return false end
+    if self:IsActive() then return false end
+    local ply = LocalPlayer()
+    if IsValid(ply) and ply:ShouldDrawLocalPlayer() then return false end
+
     local animName = "legs_" .. name
     local res = GCAL:Play(animName, "legs")
     if not res then return res end
 
     local track = GCAL.ActiveTracks["legs"]
-    local ply = LocalPlayer()
     if not track or track.name ~= animName or not IsValid(ply) or not IsValid(track.model) then return res end
 
     if IsValid(track.legModel) then

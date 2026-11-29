@@ -185,7 +185,7 @@ function GCAL.InstallTPIK(deps)
         return map
     end
 
-    local function PrepareClone(track, handPos, cloneShift, cloneAngles)
+    local function PrepareClone(track, handPos, cloneShift, cloneAngles, handDelta)
         local model = track.thirdpersonModel
         local source = GetSourceModel(track)
         if not IsValid(model) or Opt(track, "model") == false then return end
@@ -232,7 +232,7 @@ function GCAL.InstallTPIK(deps)
         local offsetByBone = istable(cloneOffsets) and GetCloneOffsetMap(track, model, cloneOffsets) or nil
 
         local shift = Vector(0, 0, 0)
-        if cloneShift then shift:Add(cloneShift) end
+        if cloneShift and not handDelta then shift:Add(cloneShift) end
         if cloneOffsetX ~= 0 or cloneOffsetY ~= 0 or cloneOffsetZ ~= 0 then
             if cloneAngles then
                 shift:Add(cloneAngles:Forward() * cloneOffsetX + cloneAngles:Right() * cloneOffsetY
@@ -247,6 +247,7 @@ function GCAL.InstallTPIK(deps)
         for bone = 0, model:GetBoneCount() - 1 do
             local m = source:GetBoneMatrix(bone) or model:GetBoneMatrix(bone)
             if m then
+                if handDelta then m = handDelta * m end
                 local pos = m:GetTranslation()
                 if hasShift then
                     pos:Add(shift)
@@ -610,6 +611,13 @@ function GCAL.InstallTPIK(deps)
         end
     end
 
+    local function TranslationRotation(m)
+        local out = Matrix()
+        out:SetAngles(m:GetAngles())
+        out:SetTranslation(m:GetTranslation())
+        return out
+    end
+
     local function GetCloneHandShift(track, ply, plyCache, source, srcCache, targetBones, sourceBones,
                                      finalMatrices, cloneShift)
         for _, handName in ipairs(HAND) do
@@ -626,10 +634,15 @@ function GCAL.InstallTPIK(deps)
                 end
                 local srcHandBone = CachedBone(srcCache, source, srcHandName)
                 local srcHandMatrix = srcHandBone >= 0 and source:GetBoneMatrix(srcHandBone) or nil
+                local handDelta
                 if srcHandMatrix then
                     cloneShift = handPos - srcHandMatrix:GetTranslation()
+                    if GCAL.TPIKCloneRotate and GCAL.TPIKCloneRotate:GetBool() then
+                        handDelta = TranslationRotation(finalMatrices[handBone])
+                            * TranslationRotation(srcHandMatrix):GetInverseTR()
+                    end
                 end
-                return handPos, cloneShift
+                return handPos, cloneShift, handDelta
             end
         end
         return nil, cloneShift
@@ -791,9 +804,9 @@ function GCAL.InstallTPIK(deps)
         track.debugThirdPersonPole = ctx.pole or "none"
         track.debugThirdPersonRootBone = track.bones[1] or nil
 
-        local handPos, cloneShift = GetCloneHandShift(track, ply, plyCache, source, srcCache, targetBones,
-            sourceBones, finalMatrices, offset + tpikPosDelta)
-        PrepareClone(track, handPos, cloneShift, renderAngles)
+        local handPos, cloneShift, handDelta = GetCloneHandShift(track, ply, plyCache, source, srcCache,
+            targetBones, sourceBones, finalMatrices, offset + tpikPosDelta)
+        PrepareClone(track, handPos, cloneShift, renderAngles, handDelta)
     end
 
     return {

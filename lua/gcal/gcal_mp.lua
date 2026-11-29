@@ -23,36 +23,9 @@ if SERVER then
         return true
     end
 
-    net.Receive(NET_NAME, function(_, ply)
-        if not IsValid(ply) then return end
-        if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
+    local MAX_ACTIVE_TRACKS = 8
 
-        local op = net.ReadUInt(2)
-        local trackID = net.ReadString()
-        if #trackID == 0 or #trackID > MAX_STRING then return end
-
-        local name, lastSegment
-        if op == OP_START or op == OP_SEGMENT then
-            name = net.ReadString()
-            if #name == 0 or #name > MAX_STRING then return end
-            if op == OP_SEGMENT then
-                lastSegment = net.ReadBool()
-            elseif not TakeToken(ply, "GCAL_MPStartTokens", "GCAL_MPStartLast", START_BUCKET_MAX,
-                    START_BUCKET_REGEN) then
-                return
-            end
-        elseif op ~= OP_STOP and op ~= OP_HOLDQUIT then
-            return
-        end
-
-        local filter
-        if name then
-            filter = RecipientFilter()
-            filter:AddPVS(ply:EyePos())
-            filter:RemovePlayer(ply)
-            if filter:GetCount() == 0 then return end
-        end
-
+    local function Relay(ply, op, trackID, name, lastSegment, filter)
         net.Start(NET_NAME)
         net.WriteEntity(ply)
         net.WriteUInt(op, 2)
@@ -64,6 +37,64 @@ if SERVER then
         else
             net.SendOmit(ply)
         end
+    end
+
+    local function PVSFilter(ply)
+        local filter = RecipientFilter()
+        filter:AddPVS(ply:EyePos())
+        filter:RemovePlayer(ply)
+        return filter:GetCount() > 0 and filter or nil
+    end
+
+    net.Receive(NET_NAME, function(_, ply)
+        if not IsValid(ply) then return end
+
+        local op = net.ReadUInt(2)
+        local trackID = net.ReadString()
+        if #trackID == 0 or #trackID > MAX_STRING then return end
+
+        local active = ply.GCAL_MPActive
+        if not active then
+            active = {}
+            ply.GCAL_MPActive = active
+        end
+        local state = active[trackID]
+
+        if op == OP_STOP then
+            if not state then return end
+            active[trackID] = nil
+            Relay(ply, op, trackID)
+            return
+        end
+
+        if op == OP_HOLDQUIT then
+            if state ~= true then return end
+            active[trackID] = "quit"
+            Relay(ply, op, trackID)
+            return
+        end
+
+        local name = net.ReadString()
+        if #name == 0 or #name > MAX_STRING then return end
+        if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
+
+        if op == OP_SEGMENT then
+            local lastSegment = net.ReadBool()
+            if not state then return end
+            local filter = PVSFilter(ply)
+            if filter then Relay(ply, op, trackID, name, lastSegment, filter) end
+            return
+        end
+
+        if not state and table.Count(active) >= MAX_ACTIVE_TRACKS then table.Empty(active) end
+        if not TakeToken(ply, "GCAL_MPStartTokens", "GCAL_MPStartLast", START_BUCKET_MAX, START_BUCKET_REGEN) then
+            return
+        end
+
+        local filter = PVSFilter(ply)
+        if not filter then return end
+        active[trackID] = true
+        Relay(ply, op, trackID, name, nil, filter)
     end)
 
     return
@@ -115,16 +146,11 @@ local SEGMENT_STOP_TIMEOUT = 30
 local TRACK_MAX_LIFETIME = 120
 local MAX_DRAW_DIST_SQR = 2000 * 2000
 
-local TRACK_MODEL_KEYS = { "model", "camModel", "tpikModel", "thirdpersonModel", "legModel" }
-
 GCAL.MPRemoteTracks = GCAL.MPRemoteTracks or {}
 local remoteTracks = GCAL.MPRemoteTracks
 
 local function DestroyTrack(track)
-    if not track then return end
-    for _, key in ipairs(TRACK_MODEL_KEYS) do
-        if IsValid(track[key]) then track[key]:Remove() end
-    end
+    if track then GCAL.MPInternal.DestroyTrackModels(track) end
 end
 
 local function RemoveRemoteTrack(ply, trackID)
@@ -163,6 +189,7 @@ local function StartRemoteTrack(ply, trackID, name)
 
     local track = I.CreateTrack(name, anim)
     if not track or not IsValid(track.model) then DestroyTrack(track) return end
+    track.thirdperson = true
 
     local ok = pcall(function()
         if not I.SetupSourceModels(track, anim, true) then error("setup") end
@@ -181,33 +208,8 @@ end
 
 local function PlayRemoteSegment(track, sequence, lastSegment)
     if not track.segmented or track.lastSegment or not IsValid(track.model) then return end
-    local seq = track.model:LookupSequence(sequence)
-    if seq == -1 then return end
-
-    local speedMultiplier = track.speed * GCAL.PlaybackSpeed:GetFloat()
-    track.model:ResetSequence(seq)
-    track.model:SetPlaybackRate(speedMultiplier)
-    if IsValid(track.camModel) then
-        track.camModel:ResetSequence(seq)
-        track.camModel:SetPlaybackRate(speedMultiplier)
-    end
-    if IsValid(track.tpikModel) and track.tpikSeqID and track.tpikSeqID ~= -1 then
-        track.tpikModel:ResetSequence(track.tpikSeqID)
-        track.tpikModel:SetPlaybackRate(speedMultiplier)
-    end
-    if IsValid(track.thirdpersonModel) then
-        track.thirdpersonModel:ResetSequence(track.tpikSequenceRequested and track.tpikSeqID or seq)
-        track.thirdpersonModel:SetPlaybackRate(speedMultiplier)
-    end
-    track.curSegment = sequence
-    track.cycle = 0
-    track.segmentFinished = false
-    track.segmentFinishTime = nil
-    track.segmentCount = (track.segmentCount or 0) + 1
-    if lastSegment then
-        track.lastSegment = true
-        track.lerpPeakTime = CurTime() + track.lerpPeak
-    end
+    if track.model:LookupSequence(sequence) == -1 then return end
+    GCAL.MPInternal.StartSegment(track, sequence, lastSegment)
 end
 
 net.Receive(NET_NAME, function()
@@ -246,7 +248,7 @@ local function UpdateRemoteTrack(track, dormant)
             track.segmentFinishTime = track.segmentFinishTime or curTime
             return curTime - track.segmentFinishTime > SEGMENT_STOP_TIMEOUT
         end
-        if track.segmented then return track.lerpVal >= 1 end
+        if track.segmented or track.data.loop then return track.lerpVal >= 1 end
         return true
     end
 
@@ -279,7 +281,7 @@ end)
 local function CanRender(ply)
     if ply == LocalPlayer() or not remoteTracks[ply] then return false end
     if not GCAL.MPEnabled:GetBool() then return false end
-    if not GCAL.InternalThirdPersonEnabled or not GCAL.ThirdPerson:GetBool() then return false end
+    if not GCAL.InternalThirdPersonEnabled then return false end
     if ply:IsDormant() or not ply:Alive() then return false end
     if ply:GetPos():DistToSqr(EyePos()) > MAX_DRAW_DIST_SQR then return false end
     return true

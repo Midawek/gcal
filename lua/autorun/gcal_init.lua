@@ -118,22 +118,30 @@ local function GCAL_ErrorFrameDetails(stack)
 end
 
 local mountedConflictCache, mountedConflictExpires = nil, 0
-local function GCAL_MountedConflictLabels()
-    if not CLIENT or not engine or not engine.GetAddons then return {} end
+local function GCAL_MountedConflicts()
+    if not CLIENT then return {} end
     if mountedConflictCache and RealTime() < mountedConflictExpires then return mountedConflictCache end
 
-    local mounted = {}
+    local found = {}
     for _, addon in ipairs(engine.GetAddons()) do
         local workshopID = tostring(addon.wsid or "")
         local label = conflictingWorkshopAddons[workshopID]
         if label and addon.mounted then
-            mounted[#mounted + 1] = label .. " [" .. workshopID .. "]"
+            found[#found + 1] = { id = workshopID, label = label, display = label .. " [" .. workshopID .. "]" }
         end
     end
 
-    table.sort(mounted)
-    mountedConflictCache, mountedConflictExpires = mounted, RealTime() + 30
-    return mounted
+    table.sort(found, function(a, b) return a.display < b.display end)
+    mountedConflictCache, mountedConflictExpires = found, RealTime() + 30
+    return found
+end
+
+local function GCAL_ConflictDisplayList(conflicts)
+    local displays = {}
+    for _, addon in ipairs(conflicts) do
+        displays[#displays + 1] = addon.display
+    end
+    return table.concat(displays, ", ")
 end
 
 local reportedErrors, reportedErrorCount = {}, 0
@@ -154,7 +162,7 @@ hook.Add("OnLuaError", "GCAL_UnhandledException", function(errorMessage, realm, 
     reportedErrorCount = reportedErrorCount + 1
 
     local firstFrame, externalFrame = GCAL_ErrorFrameDetails(stack)
-    local mountedConflicts = GCAL_MountedConflictLabels()
+    local mountedConflicts = GCAL_MountedConflicts()
 
     MsgC(
         Color(236, 116, 121),
@@ -186,7 +194,7 @@ hook.Add("OnLuaError", "GCAL_UnhandledException", function(errorMessage, realm, 
         MsgC(
             Color(255, 176, 93),
             "[GCAL] Known conflicts currently mounted (context only, not proof): " ..
-                table.concat(mountedConflicts, ", ") .. "\n"
+                GCAL_ConflictDisplayList(mountedConflicts) .. "\n"
         )
     end
 
@@ -214,28 +222,7 @@ if CLIENT then
         if workshopID == "" then return end
 
         conflictingWorkshopAddons[workshopID] = label or ("Workshop addon " .. workshopID)
-    end
-
-    local function GetMountedConflictingWorkshopAddons()
-        local found = {}
-
-        for _, addon in ipairs(engine.GetAddons()) do
-            local workshopID = tostring(addon.wsid or "")
-            local label = conflictingWorkshopAddons[workshopID]
-
-            if label and addon.mounted then
-                found[#found + 1] = {
-                    id = workshopID,
-                    label = label,
-                    display = label .. " [" .. workshopID .. "]"
-                }
-            end
-        end
-
-        table.sort(found, function(a, b)
-            return a.display < b.display
-        end)
-        return found
+        mountedConflictCache = nil
     end
 
     local function ConflictPopupEnabled()
@@ -476,7 +463,7 @@ if CLIENT then
         if GCAL._ConflictCheckDone then return end
         GCAL._ConflictCheckDone = true
 
-        local mountedConflicts = GetMountedConflictingWorkshopAddons()
+        local mountedConflicts = GCAL_MountedConflicts()
         local hasLegacyFile = file.Exists("autorun/client/cl_vmanip.lua", "LUA")
 
         if hasLegacyFile or #mountedConflicts > 0 then
@@ -487,13 +474,9 @@ if CLIENT then
             MsgC(Color(255, 255, 255), msg2 .. "\n")
 
             if #mountedConflicts > 0 then
-                local displays = {}
-                for _, addon in ipairs(mountedConflicts) do
-                    displays[#displays + 1] = addon.display
-                end
                 MsgC(
                     Color(255, 176, 93),
-                    "[GCAL] Conflicting mounted Workshop addons: " .. table.concat(displays, ", ") .. "\n"
+                    "[GCAL] Conflicting mounted Workshop addons: " .. GCAL_ConflictDisplayList(mountedConflicts) .. "\n"
                 )
             end
 

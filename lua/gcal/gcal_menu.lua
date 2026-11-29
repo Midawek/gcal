@@ -53,10 +53,7 @@ local function CachedAnimFlag(cache, prefix, name)
         return not cache[name]
     end
 
-    local enabled = true
-    if cookie and cookie.GetNumber then
-        enabled = cookie.GetNumber(AnimCookieKey(prefix, name), 1) ~= 0
-    end
+    local enabled = cookie.GetNumber(AnimCookieKey(prefix, name), 1) ~= 0
 
     cache[name] = not enabled
     return enabled
@@ -65,8 +62,11 @@ end
 local function StoreAnimFlag(cache, prefix, name, enabled)
     cache[name] = not enabled
 
-    if cookie and cookie.Set then
-        cookie.Set(AnimCookieKey(prefix, name), enabled and "1" or "0")
+    local key = AnimCookieKey(prefix, name)
+    if enabled then
+        cookie.Delete(key)
+    else
+        cookie.Set(key, "0")
     end
 end
 
@@ -105,10 +105,7 @@ local function AnimSoundOverride(name)
         return GCAL.Menu.SoundOverrides[name] ~= "" and GCAL.Menu.SoundOverrides[name] or nil
     end
 
-    local value = ""
-    if cookie and cookie.GetString then
-        value = cookie.GetString(AnimCookieKey("gcal_anim_sound_", name), "")
-    end
+    local value = cookie.GetString(AnimCookieKey("gcal_anim_sound_", name), "")
 
     GCAL.Menu.SoundOverrides[name] = value
     return value ~= "" and value or nil
@@ -122,8 +119,11 @@ local function SetAnimSoundOverride(name, soundPath)
     soundPath = string.Trim(tostring(soundPath or ""))
     GCAL.Menu.SoundOverrides[name] = soundPath
 
-    if cookie and cookie.Set then
-        cookie.Set(AnimCookieKey("gcal_anim_sound_", name), soundPath)
+    local key = AnimCookieKey("gcal_anim_sound_", name)
+    if soundPath == "" then
+        cookie.Delete(key)
+    else
+        cookie.Set(key, soundPath)
     end
 end
 
@@ -1241,6 +1241,11 @@ end
 function GCAL.Menu.DetachWindow(window)
     if not IsValid(window) then return end
 
+    local icon = window.GCALIcon
+    if IsValid(icon) and icon.Window == window then
+        icon.Window = nil
+    end
+
     local x, y = window:GetPos()
     window:SetParent(vgui.GetWorldPanel())
     window:SetPos(x, y)
@@ -1652,6 +1657,15 @@ local function BuildActions(panel)
                 .. "This is still in beta and may not work as expected.")
         tpikToggle.GCALTag = "BETA"
 
+        local cloneRotateConVar = GCAL.TPIKCloneRotate or GetConVar("gcal_tpik_clone_rotate")
+        if cloneRotateConVar then
+            local rotateToggle = AddSettingToggle(settings, "tpik_clone_rotate", "Rotate TPIK props",
+                cloneRotateConVar:GetBool(), ConVarToggle("gcal_tpik_clone_rotate"),
+                "Turns thirdperson props with the solved hand instead of only moving them. "
+                    .. "Console: gcal_tpik_clone_rotate 0/1.")
+            rotateToggle.GCALTag = "BETA"
+        end
+
         local mpConVar = GetConVar("gcal_mp_tpik")
         if mpConVar then
             AddSettingToggle(settings, "mp_tpik", "Others' TPIK", mpConVar:GetBool(), ConVarToggle("gcal_mp_tpik"),
@@ -1862,7 +1876,16 @@ function GCAL.Menu.RegisterDesktopIcon()
         width = 980,
         height = 640,
         onewindow = true,
-        init = function(_, window)
+        init = function(icon, window)
+            local existing = IsValid(GCAL.Menu.Panel) and GCAL.Menu.Panel.GCALWindow
+            if IsValid(existing) and existing ~= window then
+                window:Remove()
+                GCAL.Menu.DetachWindow(existing)
+                existing:MoveToFront()
+                return
+            end
+
+            window.GCALIcon = icon
             GCAL.Menu.BuildWindow(window)
 
             if KeepOpenEnabled() then

@@ -72,6 +72,8 @@ if CLIENT then
         "Global GCAL thirdperson TPIK smoothing adjustment.")
     GCAL.TPIKUseIK = CreateClientConVar("gcal_tpik_ik", "1", true, false,
         "Solve GCAL thirdperson arms with two-bone IK. 0 uses the old direct bone copy.")
+    GCAL.TPIKCloneRotate = CreateClientConVar("gcal_tpik_clone_rotate", "0", true, false,
+        "Rotate thirdperson TPIK props with the solved hand instead of only moving them.")
     GCAL.CamBone = CreateClientConVar("gcal_cambone", "1", true, false,
         "Enable GCAL camera bone (view angle driving from animation attachments) for all tracks.")
     GCAL.CloneOffsetX = CreateClientConVar("gcal_clone_offset_x", "0", true, false,
@@ -123,7 +125,7 @@ if CLIENT then
 
         local value = values[field]
         if value == nil then
-            value = cookie and cookie.GetNumber and cookie.GetNumber(self:AnimationAdjustmentCookieKey(name, field), 0) or 0
+            value = cookie.GetNumber(self:AnimationAdjustmentCookieKey(name, field), 0)
             values[field] = value
         end
 
@@ -157,11 +159,15 @@ if CLIENT then
 
         name = tostring(name or "")
         self.AnimationAdjustments[name] = self.AnimationAdjustments[name] or {}
-        self.AnimationAdjustments[name][field] = tonumber(value) or 0
+        value = tonumber(value) or 0
+        self.AnimationAdjustments[name][field] = value
         InvalidateAdjustmentCache(name)
 
-        if cookie and cookie.Set then
-            cookie.Set(self:AnimationAdjustmentCookieKey(name, field), tostring(self.AnimationAdjustments[name][field]))
+        local key = self:AnimationAdjustmentCookieKey(name, field)
+        if value == 0 then
+            cookie.Delete(key)
+        else
+            cookie.Set(key, tostring(value))
         end
     end
 
@@ -171,9 +177,7 @@ if CLIENT then
         InvalidateAdjustmentCache(name)
 
         for field in pairs(animationAdjustmentFields) do
-            if cookie and cookie.Set then
-                cookie.Set(self:AnimationAdjustmentCookieKey(name, field), "0")
-            end
+            cookie.Delete(self:AnimationAdjustmentCookieKey(name, field))
         end
     end
 
@@ -980,6 +984,13 @@ if CLIENT then
         return "models/" .. modelPath
     end
 
+    local TRACK_MODEL_KEYS = { "model", "camModel", "tpikModel", "thirdpersonModel", "legModel" }
+    local function DestroyTrackModels(track)
+        for _, key in ipairs(TRACK_MODEL_KEYS) do
+            if IsValid(track[key]) then track[key]:Remove() end
+        end
+    end
+
     local function CreateTrack(name, anim)
         local now = CurTime()
         local track = {
@@ -1380,8 +1391,6 @@ if CLIENT then
         end
 
         GCAL_Log("Failed: Sequence not found in model!")
-        track.model:Remove()
-        if IsValid(track.camModel) then track.camModel:Remove() end
         error("GCAL_Play_NoSequence", 0) -- GCAL:Play matches this exact string
     end
 
@@ -1510,19 +1519,19 @@ if CLIENT then
 
         local track = CreateTrack(name, anim)
         if not SetupSourceModels(track, anim) then
-            if IsValid(track.camModel) then track.camModel:Remove() end
+            DestroyTrackModels(track)
             return false
         end
 
-        local ok, err = pcall(ResolveFirstPersonSequence, track, name, anim)
+        local ok, err = pcall(function()
+            ResolveFirstPersonSequence(track, name, anim)
+            SetupThirdPerson(track, name, anim)
+        end)
         if not ok then
+            DestroyTrackModels(track)
             if err == "GCAL_Play_NoSequence" then return false end
-            if IsValid(track.model) then track.model:Remove() end
-            if IsValid(track.camModel) then track.camModel:Remove() end
             error(err, 0)
         end
-
-        SetupThirdPerson(track, name, anim)
 
         if GCAL.ActiveTracks[trackID] then
             local oldTrack = GCAL.ActiveTracks[trackID]
@@ -1553,11 +1562,7 @@ if CLIENT then
         local track = GCAL.ActiveTracks[trackID]
         if track then
             GCAL_Log("Stopping track:", trackID)
-            if IsValid(track.model) then track.model:Remove() end
-            if IsValid(track.camModel) then track.camModel:Remove() end
-            if IsValid(track.tpikModel) then track.tpikModel:Remove() end
-            if IsValid(track.thirdpersonModel) then track.thirdpersonModel:Remove() end
-            if IsValid(track.legModel) then track.legModel:Remove() end
+            DestroyTrackModels(track)
             if trackID == "legacy_left_arm" then
                 posparentcache = nil
                 vmatrixpeakinfo = vmatrixpeakinfo or 0
@@ -1582,6 +1587,7 @@ if CLIENT then
         if hook.Run("GCALPreHoldQuit", trackID, track.name, animToStop) == false then return false end
 
         if (not animToStop and not track.preventQuit) or track.name == animToStop then
+            if track.holdQuit then return true end
             track.holdQuit = true
             if track.segmented then track.lastSegment = true end
             hook.Run("GCALHoldQuit", trackID, track.name, animToStop)
@@ -1600,13 +1606,7 @@ if CLIENT then
         return true
     end
 
-    function GCAL:PlaySegment(trackID, sequence, lastSegment, soundTable)
-        local track = self:GetTrack(trackID)
-        if not track then return false end
-        if not track.segmented or not track.segmentFinished or track.lastSegment then return false end
-        if not IsValid(track.model) or track.model:LookupSequence(sequence) == -1 then return false end
-        if hook.Run("GCALPrePlaySegment", trackID, track.name, sequence, lastSegment) == false then return false end
-
+    local function StartSegment(track, sequence, lastSegment)
         local speedMultiplier = track.speed * GCAL.PlaybackSpeed:GetFloat()
         track.model:ResetSequence(sequence)
         track.model:SetPlaybackRate(speedMultiplier)
@@ -1618,19 +1618,29 @@ if CLIENT then
             track.tpikModel:ResetSequence(track.tpikSeqID)
             track.tpikModel:SetPlaybackRate(speedMultiplier)
         end
-        local thirdPersonSequence = track.tpikSequenceRequested and track.tpikSeqID or sequence
         if IsValid(track.thirdpersonModel) then
-            track.thirdpersonModel:ResetSequence(thirdPersonSequence)
+            track.thirdpersonModel:ResetSequence(track.tpikSequenceRequested and track.tpikSeqID or sequence)
             track.thirdpersonModel:SetPlaybackRate(speedMultiplier)
         end
         track.curSegment = sequence
         track.cycle = 0
         track.segmentFinished = false
-        track.segmentCount = track.segmentCount + 1
+        track.segmentFinishTime = nil
+        track.segmentCount = (track.segmentCount or 0) + 1
         if lastSegment then
             track.lastSegment = true
             track.lerpPeakTime = CurTime() + track.lerpPeak
         end
+    end
+
+    function GCAL:PlaySegment(trackID, sequence, lastSegment, soundTable)
+        local track = self:GetTrack(trackID)
+        if not track then return false end
+        if not track.segmented or not track.segmentFinished or track.lastSegment then return false end
+        if not IsValid(track.model) or track.model:LookupSequence(sequence) == -1 then return false end
+        if hook.Run("GCALPrePlaySegment", trackID, track.name, sequence, lastSegment) == false then return false end
+
+        StartSegment(track, sequence, lastSegment)
 
         if soundTable then
             for soundPath, time in pairs(soundTable) do
@@ -1823,7 +1833,7 @@ if CLIENT then
                     FinishTrack(track, trackID)
                     return true
                 end
-            elseif not track.segmented then
+            elseif not track.segmented and (not track.data.loop or track.lerpVal >= 1) then
                 FinishTrack(track, trackID)
                 return true
             end
@@ -1990,6 +2000,8 @@ if CLIENT then
     local ApplyThirdPersonBones = tpik.ApplyThirdPersonBones
     GCAL.MPInternal = {
         CreateTrack = CreateTrack,
+        DestroyTrackModels = DestroyTrackModels,
+        StartSegment = StartSegment,
         SetupSourceModels = SetupSourceModels,
         ResolveFirstPersonSequence = ResolveFirstPersonSequence,
         SetupThirdPerson = SetupThirdPerson,
@@ -2163,7 +2175,6 @@ if CLIENT then
 
     local function ApplyLegacyLeftArmVisible(track, vm, handsEnt, ply, weapon, flags, renderContext, skipVMSetup)
         if not IsValid(track.model) or not IsValid(vm) then return end
-        if IsFrameWeaponReloading(renderContext, weapon) then return end
 
         local flip = GetFrameFlipState(renderContext, weapon)
         local flipmode = flip.flipmode
@@ -2204,6 +2215,7 @@ if CLIENT then
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CW) end
         DrawGShaderFriendlyModel(track.model, flags)
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CCW) end
+        if IsFrameWeaponReloading(renderContext, weapon) then return end
 
         local rigpick = GCAL.GROUPS.LEFT_ARM
         local targetRig = flip.targetBones
@@ -2261,9 +2273,9 @@ if CLIENT then
     local function ApplyBones(track, vm, handsEnt, ply, weapon, thirdperson, suppressSourceDraw, flags, renderContext,
                               skipVMSetup)
         if not IsValid(vm) or not track.bones then return end
-        if IsFrameWeaponReloading(not thirdperson and renderContext or nil, weapon) then return end
 
         if thirdperson then
+            if IsFrameWeaponReloading(nil, weapon) then return end
             ApplyThirdPersonBones(track, vm, weapon, renderContext and renderContext.thirdpersonBaseMatrices)
             return
         end
@@ -2299,6 +2311,7 @@ if CLIENT then
             DrawGShaderFriendlyModel(track.model, flags)
         end
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CCW) end
+        if IsFrameWeaponReloading(renderContext, weapon) then return end
 
         local boneCount = 0
         local lerpVal = track.lerpVal
@@ -2710,9 +2723,11 @@ if CLIENT then
         end
 
         if not GCAL.ActiveTracks["legacy_left_arm"] and VManip and VManip.QueuedAnim then
-            local queued = VManip.QueuedAnim
-            VManip.QueuedAnim = nil
-            VManip:PlayAnim(queued)
+            if IsValid(ply) and (ply:GetViewEntity() ~= ply or ply:ShouldDrawLocalPlayer()) then
+                VManip.QueuedAnim = nil
+            elseif VManip:PlayAnim(VManip.QueuedAnim) then
+                VManip.QueuedAnim = nil
+            end
         end
 
         return true
