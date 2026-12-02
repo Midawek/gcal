@@ -158,6 +158,15 @@ function VManip:RegisterAnim(arg1, arg2, arg3)
         print("[GCAL DEBUG] Legacy VManip registration request for:", name)
     end
 
+    local existing = GCAL.Anims[name]
+    if istable(existing) and existing ~= data and not existing.legacy and not existing.__gcal_pending then
+        if CLIENT and GCAL.Debug:GetBool() then
+            print("[GCAL DEBUG] Skipped legacy VManip registration, '" .. tostring(name) .. "' is already registered natively by "
+                .. tostring(existing.addon_name))
+        end
+        return
+    end
+
     local xData = {
         model = data.model,
         sequence = data.sequence,
