@@ -627,7 +627,7 @@ function GCAL:PrepareAnimData(data, hand, name)
         end
     end
 
-    hand = self:NormalizeHand(hand or data.hand or data.arm or data.bone_group or data.bonegroup)
+    hand = self:NormalizeHand(hand or data.hand or data.arm or data.bone_group)
     data.hand = hand
     data.bones = isstring(data.bones) and self:GetHandBones(data.bones) or data.bones or self:GetHandBones(hand)
     data.source_hand = data.source_hand or data.source_arm
@@ -682,7 +682,6 @@ local function ApplyAnimDataToTrack(track, data)
     track.lerpCurve = data.lerp_curve or 1
     track.lerpSpeedIn = data.lerp_speed_in or 1
     track.lerpSpeedOut = data.lerp_speed_out or 1
-    track.legacyMatrixLerp = easingInName == "Legacy" and easingOutName == "Legacy"
     track.easingIn = easingInName ~= "Legacy" and GCAL.Lerp.Get(easingInName) or nil
     track.easingOut = easingOutName ~= "Legacy" and GCAL.Lerp.Get(easingOutName) or nil
     track.blendWeight = data.blend_weight
@@ -1271,7 +1270,7 @@ if CLIENT then
         local options = GetTPIKOptionsForAnim(animName)
         if not options then return nil end
 
-        return options.sequence or options.anim or options.animation
+        return options.sequence
     end
 
     ResolveTPIKSequence = function(track, animName, anim)
@@ -1576,9 +1575,6 @@ if CLIENT then
             DestroyTrackModels(track)
             if trackID == "legacy_left_arm" then
                 posparentcache = nil
-                vmatrixpeakinfo = vmatrixpeakinfo or 0
-                VManip_modelname = VManip_modelname or ""
-                vmanipholdtime = vmanipholdtime or 0
                 SyncLegacyVManipFields(nil)
             end
             GCAL.ActiveTracks[trackID] = nil
@@ -1999,7 +1995,6 @@ if CLIENT then
     include("gcal/gcal_tpik.lua")
     local tpik = GCAL.InstallTPIK({
         GetTrackBlendFactor = GetTrackBlendFactor,
-        PlaceTrackModel = PlaceTrackModel,
         PlaceTPIKTrackModel = PlaceTPIKTrackModel,
         GetLegacyFlipState = GetLegacyFlipState,
         GetTrackTargetBones = GetTrackTargetBones,
@@ -2184,7 +2179,7 @@ if CLIENT then
         return ang + offset
     end
 
-    local function ApplyLegacyLeftArmVisible(track, vm, handsEnt, ply, weapon, flags, renderContext, skipVMSetup)
+    local function ApplyLegacyLeftArmVisible(track, vm, handsEnt, ply, weapon, flags, renderContext)
         if not IsValid(track.model) or not IsValid(vm) then return end
 
         local flip = GetFrameFlipState(renderContext, weapon)
@@ -2214,13 +2209,6 @@ if CLIENT then
             PlaceTrackModel(track, eyepos, OffsetAngle(eyeang, sourceAngleOffset))
         end
 
-        if not skipVMSetup then
-            vm:SetupBones()
-            if IsValid(handsEnt) then
-                handsEnt:SetupBones()
-            end
-        end
-
         track.model:SetModelScale(GetTrackModelScale(track, weapon, flip))
         track.model:SetupBones()
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CW) end
@@ -2232,7 +2220,7 @@ if CLIENT then
         local targetRig = flip.targetBones
         local targetEnt = ResolveFrameArmTarget(renderContext, weapon, targetRig)
         if not IsValid(targetEnt) then return end
-        if not skipVMSetup or (targetEnt ~= vm and targetEnt ~= handsEnt) then
+        if targetEnt ~= vm and targetEnt ~= handsEnt then
             targetEnt:SetupBones()
         end
 
@@ -2281,27 +2269,17 @@ if CLIENT then
         track.debugBoneCount = boneCount
     end
 
-    local function ApplyBones(track, vm, handsEnt, ply, weapon, thirdperson, suppressSourceDraw, flags, renderContext,
-                              skipVMSetup)
-        if not IsValid(vm) or not track.bones then return end
-
-        if thirdperson then
-            if IsFrameWeaponReloading(nil, weapon) then
-                track.thirdpersonModelReadyFrame, track.thirdpersonModelReadyTime = nil, nil
-                return
-            end
-            ApplyThirdPersonBones(track, vm, weapon, renderContext and renderContext.thirdpersonBaseMatrices)
+    local function ApplyThirdPersonTrack(track, ply, weapon, renderContext)
+        if not track.bones then return end
+        if IsFrameWeaponReloading(nil, weapon) then
+            track.thirdpersonModelReadyFrame, track.thirdpersonModelReadyTime = nil, nil
             return
         end
+        ApplyThirdPersonBones(track, ply, weapon, renderContext.thirdpersonBaseMatrices)
+    end
 
-        if not IsValid(track.model) then return end
-
-        if not skipVMSetup then
-            vm:SetupBones()
-            if IsValid(handsEnt) and handsEnt ~= vm then
-                handsEnt:SetupBones()
-            end
-        end
+    local function ApplyBones(track, vm, handsEnt, ply, weapon, flags, renderContext)
+        if not IsValid(vm) or not IsValid(track.model) or not track.bones then return end
 
         local flip = GetFrameFlipState(renderContext, weapon)
         local useLegacyFlip = TrackUsesLegacyFlip(track)
@@ -2310,7 +2288,7 @@ if CLIENT then
         local targetBones = GetTrackTargetBones(track, weapon, flip)
         local targetEnt = ResolveFrameArmTarget(renderContext, weapon, targetBones)
         if not IsValid(targetEnt) then return end
-        if not skipVMSetup or (targetEnt ~= vm and targetEnt ~= handsEnt) then
+        if targetEnt ~= vm and targetEnt ~= handsEnt then
             targetEnt:SetupBones()
         end
 
@@ -2323,9 +2301,7 @@ if CLIENT then
         track.model:SetModelScale(GetTrackModelScale(track, weapon, flip))
         track.model:SetupBones()
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CW) end
-        if not suppressSourceDraw then
-            DrawGShaderFriendlyModel(track.model, flags)
-        end
+        DrawGShaderFriendlyModel(track.model, flags)
         if flipmode then render.CullMode(MATERIAL_CULLMODE_CCW) end
         if IsFrameWeaponReloading(renderContext, weapon) then return end
 
@@ -2748,31 +2724,16 @@ if CLIENT then
         return true
     end
 
-    local lastHandsRenderFrame = -1
-    local lastVMRenderFrame = -1
-    local renderTracksBusy = false
-    local renderTracksBusyFrame = -1
-    local function RenderTracks(hands, vm, ply, weapon, flags, fromHandsHook)
-        local frame = FrameNumber()
-        if renderTracksBusy and renderTracksBusyFrame == frame then return end
+    local lastRenderFrame = -1
+    local function RenderTracks(hands, vm, ply, weapon, flags)
         if not IsValid(vm) then return end
+        local frame = FrameNumber()
         -- One pass per frame: GM:PostDrawViewModel calls PreDrawPlayerHands, so both hooks fire.
-        if lastHandsRenderFrame == frame or lastVMRenderFrame == frame then return end
-        if fromHandsHook then
-            lastHandsRenderFrame = frame
-        else
-            lastVMRenderFrame = frame
-        end
-
-        renderTracksBusy = true
-        renderTracksBusyFrame = frame
+        if lastRenderFrame == frame then return end
+        lastRenderFrame = frame
 
         UpdateTracksForFrame()
-
-        if next(GCAL.ActiveTracks) == nil then
-            renderTracksBusy = false
-            return
-        end
+        if next(GCAL.ActiveTracks) == nil then return end
 
         local handsEnt = IsValid(hands) and hands or (IsValid(ply) and ply:GetHands() or nil)
         local renderContext = GetFrameRenderContext(ply, weapon, vm, handsEnt)
@@ -2780,28 +2741,17 @@ if CLIENT then
 
         if IsValid(vm) then vm:SetupBones() end
         if IsValid(handsEnt) and handsEnt ~= vm then handsEnt:SetupBones() end
-        local skipVMSetup = true
 
         for _, id in ipairs(SnapshotTrackIDs(renderTrackIDs)) do
             local track = GCAL.ActiveTracks[id]
-            if not track then continue end
-            if id == "legacy_left_arm" and IsValid(ply) and not ply:Alive() then
-                GCAL:StopTrack(id)
-                continue
-            end
-
-            if id == "legs" then
-                continue
-            end
+            if not track or id == "legs" then continue end
 
             if id == "legacy_left_arm" then
-                ApplyLegacyLeftArmVisible(track, vm, handsEnt, ply, weapon, flags, renderContext, skipVMSetup)
+                ApplyLegacyLeftArmVisible(track, vm, handsEnt, ply, weapon, flags, renderContext)
             else
-                ApplyBones(track, vm, handsEnt, ply, weapon, false, false, flags, renderContext, skipVMSetup)
+                ApplyBones(track, vm, handsEnt, ply, weapon, flags, renderContext)
             end
         end
-
-        renderTracksBusy = false
     end
 
     local thirdPersonRenderContext = { thirdpersonBaseMatrices = {} }
@@ -2850,7 +2800,7 @@ if CLIENT then
             if track.thirdpersonSolveFrame == frame then
                 ApplyCachedThirdPersonBones(track, ply)
             elseif renderContext then
-                ApplyBones(track, ply, nil, ply, weapon, true, false, nil, renderContext)
+                ApplyThirdPersonTrack(track, ply, weapon, renderContext)
             end
 
             track.debugThirdPersonHost = method
@@ -2901,14 +2851,14 @@ if CLIENT then
     end)
 
     hook.Add("PreDrawPlayerHands", "GCAL_RenderHands", function(hands, vm, ply, weapon, flags)
-        RenderTracks(hands, vm, ply, weapon, flags, true)
+        RenderTracks(hands, vm, ply, weapon, flags)
     end)
 
     -- Removes a hook left by older versions on lua refresh.
     hook.Remove("PostDrawViewModel", "GCAL_RenderVM")
     -- Name must stay "VManip": MW Base calls hook.GetTable().PostDrawViewModel.VManip directly.
     hook.Add("PostDrawViewModel", "VManip", function(vm, ply, weapon, flags)
-        RenderTracks(nil, vm, ply, weapon, flags, false)
+        RenderTracks(nil, vm, ply, weapon, flags)
     end)
 
     hook.Add("PrePlayerDraw", "GCAL_RenderThirdPerson", function(ply)

@@ -3,14 +3,11 @@ if not CLIENT then return end
 GCAL = GCAL or {}
 
 function GCAL.InstallTPIK(deps)
-    deps = deps or {}
-    local PlaceTPIKTrackModel = deps.PlaceTPIKTrackModel or deps.PlaceTrackModel
+    local PlaceTPIKTrackModel = deps.PlaceTPIKTrackModel
     local GetLegacyFlipState = deps.GetLegacyFlipState
     local GetTrackTargetBones = deps.GetTrackTargetBones
     local GetTrackModelScale = deps.GetTrackModelScale
-    local GetTrackBlendFactor = deps.GetTrackBlendFactor or function(track, t, curve)
-        return GCAL.Lerp.Legacy(t, 0, 1, curve or 1)
-    end
+    local GetTrackBlendFactor = deps.GetTrackBlendFactor
 
     local BoneCache, CachedBone = deps.BoneCache, deps.CachedBone
 
@@ -62,8 +59,7 @@ function GCAL.InstallTPIK(deps)
 
     local function GetOptions(track)
         if track and istable(track.tpikOptions) then return track.tpikOptions end
-        if track and GCAL.GetTPIKOptions then return GCAL:GetTPIKOptions(track.name) end
-        return nil
+        return track and GCAL:GetTPIKOptions(track.name) or nil
     end
 
     local function Opt(track, key)
@@ -73,7 +69,6 @@ function GCAL.InstallTPIK(deps)
     end
 
     local function OptAdd(track, key)
-        if not GCAL.GetTPIKOptionAdd then return 0 end
         return GCAL:GetTPIKOptionAdd(track.name, key) or 0
     end
 
@@ -270,7 +265,7 @@ function GCAL.InstallTPIK(deps)
             end
         end
 
-        if measure and model.GetHitBoxCount and model.GetHitBoxBone and model.GetHitBoxBounds then
+        if measure then
             for hb = 0, (model:GetHitBoxCount(0) or 0) - 1 do
                 local bone = model:GetHitBoxBone(hb, 0)
                 local mat = bone and copies[bone]
@@ -662,8 +657,7 @@ function GCAL.InstallTPIK(deps)
 
         local flip = GetLegacyFlipState(weapon)
         local targetBones = GetTrackTargetBones(track, weapon, flip)
-        local renderAngles = ply.EyeAngles and ply:EyeAngles()
-            or (ply.GetRenderAngles and ply:GetRenderAngles() or ply:GetAngles())
+        local renderAngles = ply:EyeAngles()
 
         PlaceTPIKTrackModel(track, ply:EyePos(), renderAngles)
         source:SetModelScale(GetTrackModelScale(track, weapon, flip))
@@ -815,7 +809,7 @@ function GCAL.InstallTPIK(deps)
         track.debugBoneCount = ctx.count
         track.debugThirdPersonMode = solvedArms > 0 and (directBones > 0 and "ik+direct" or "ik") or "direct"
         track.debugThirdPersonPole = ctx.pole or "none"
-        track.debugThirdPersonRootBone = track.bones[1] or nil
+        track.debugThirdPersonRootBone = track.bones[1]
 
         local handPos, cloneShift, handDelta = GetCloneHandShift(track, ply, plyCache, source, srcCache,
             targetBones, sourceBones, finalMatrices, offset + tpikPosDelta)

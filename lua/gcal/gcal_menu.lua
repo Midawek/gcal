@@ -5,12 +5,9 @@ GCAL.Menu = GCAL.Menu or {}
 
 GCAL.Menu.Loaded = true
 
-CreateClientConVar("gcal_menu_keep_open", "1", true, false,
+local keepOpenConVar = CreateClientConVar("gcal_menu_keep_open", "1", true, false,
     "Keep the GCAL desktop window open after releasing the context menu key.")
-local prideConVar = GetConVar("gcal_pride")
-if not prideConVar then
-    prideConVar = CreateClientConVar("gcal_pride", "0", true, false, "Enable GCAL's hidden pride theme.")
-end
+local prideConVar = CreateClientConVar("gcal_pride", "0", true, false, "Enable GCAL's hidden pride theme.")
 
 GCAL.Menu.DisabledAnims = GCAL.Menu.DisabledAnims or {}
 GCAL.Menu.DisabledTPIK = GCAL.Menu.DisabledTPIK or {}
@@ -228,13 +225,11 @@ local function GroupHasLegacyAnim(names)
 end
 
 local function DebugEnabled()
-    local debugConVar = GCAL.Debug or GetConVar("gcal_debug")
-    return debugConVar ~= nil and debugConVar:GetBool() or false
+    return GCAL.Debug:GetBool()
 end
 
 local function KeepOpenEnabled()
-    local keepOpenConVar = GetConVar("gcal_menu_keep_open")
-    return keepOpenConVar ~= nil and keepOpenConVar:GetBool() or false
+    return keepOpenConVar:GetBool()
 end
 
 local function ConflictPopupEnabled()
@@ -243,25 +238,19 @@ local function ConflictPopupEnabled()
 end
 
 local function ThirdPersonEnabled()
-    if not GCAL.InternalThirdPersonEnabled then return false end
-
-    local thirdPersonConVar = GCAL.ThirdPerson or GetConVar("gcal_thirdperson")
-    return thirdPersonConVar ~= nil and thirdPersonConVar:GetBool() or false
+    return GCAL:IsThirdPersonEnabled()
 end
 
 local function PlaybackSpeed()
-    local convar = GCAL.PlaybackSpeed or GetConVar("gcal_playback_speed")
-    return convar and convar:GetFloat() or 1
+    return GCAL.PlaybackSpeed:GetFloat()
 end
 
 local function SoundsMuted()
-    local convar = GCAL.MuteSounds or GetConVar("gcal_mute_sounds")
-    return convar and convar:GetBool() or false
+    return GCAL.MuteSounds:GetBool()
 end
 
 local function SoundPitch()
-    local convar = GCAL.SoundPitch or GetConVar("gcal_sound_pitch")
-    return convar and convar:GetInt() or 100
+    return GCAL.SoundPitch:GetInt()
 end
 
 local pitchPresets = {
@@ -459,7 +448,7 @@ local function FitText(text, font, maxWidth)
 end
 
 local function PrideEnabled()
-    return prideConVar and prideConVar:GetBool() or false
+    return prideConVar:GetBool()
 end
 
 local prideScratch = Color(255, 255, 255, 255)
@@ -786,8 +775,8 @@ local function StyleScrollBar(scroll)
     bar.Paint = function(_, w, h)
         draw.RoundedBox(3, 0, 0, w, h, colScrollTrack)
     end
-    bar.btnUp.Paint = nil
-    bar.btnDown.Paint = nil
+    bar.btnUp.Paint = function() end
+    bar.btnDown.Paint = function() end
     bar.btnGrip.Paint = function(self, w, h)
         local hot = self:IsHovered() or bar.Dragging
         self.GCALHover = Smooth(self.GCALHover or 0, hot and 1 or 0, 12)
@@ -1701,14 +1690,11 @@ local function BuildActions(panel)
                 .. "This is still in beta and may not work as expected.")
         tpikToggle.GCALTag = "BETA"
 
-        local cloneRotateConVar = GCAL.TPIKCloneRotate or GetConVar("gcal_tpik_clone_rotate")
-        if cloneRotateConVar then
-            local rotateToggle = AddSettingToggle(settings, "tpik_clone_rotate", "Rotate TPIK props",
-                function() return cloneRotateConVar:GetBool() end, ConVarToggle("gcal_tpik_clone_rotate"),
-                "Turns thirdperson props with the solved hand instead of only moving them. "
-                    .. "Console: gcal_tpik_clone_rotate 0/1.")
-            rotateToggle.GCALTag = "BETA"
-        end
+        local rotateToggle = AddSettingToggle(settings, "tpik_clone_rotate", "Rotate TPIK props",
+            function() return GCAL.TPIKCloneRotate:GetBool() end, ConVarToggle("gcal_tpik_clone_rotate"),
+            "Turns thirdperson props with the solved hand instead of only moving them. "
+                .. "Console: gcal_tpik_clone_rotate 0/1.")
+        rotateToggle.GCALTag = "BETA"
 
         local mpConVar = GetConVar("gcal_mp_tpik")
         if mpConVar then
@@ -1719,8 +1705,7 @@ local function BuildActions(panel)
         end
     end
 
-    local camboneConVar = GCAL.CamBone or GetConVar("gcal_cambone")
-    AddSettingToggle(settings, "cambone", "Cambone", function() return camboneConVar ~= nil and camboneConVar:GetBool() end,
+    AddSettingToggle(settings, "cambone", "Cambone", function() return GCAL.CamBone:GetBool() end,
         ConVarToggle("gcal_cambone"),
         "Lets animation attachments drive the first-person view angles (VManip-style camera bone). "
             .. "Console: gcal_cambone 0/1.")
@@ -1937,8 +1922,6 @@ function GCAL.Menu.OpenFrame()
 end
 
 function GCAL.Menu.RegisterDesktopIcon()
-    if not list or not list.Set then return end
-
     list.Set("DesktopWindows", "GCAL_Menu", {
         title = "GCAL",
         icon = "gcal/squarelogo",
@@ -1970,20 +1953,7 @@ GCAL.Menu.RegisterDesktopIcon()
 timer.Simple(0, GCAL.Menu.RegisterDesktopIcon)
 
 concommand.Add("gcal_menu_open", function()
-    if not GCAL or not GCAL.Menu then
-        MsgC(Color(255, 0, 0), "[GCAL ERROR] Menu system not initialized!\n")
-        return
-    end
-
-    local success, err = pcall(function()
-        GCAL.Menu.OpenFrame()
-    end)
-
-    if not success then
-        MsgC(Color(255, 0, 0), "[GCAL ERROR] Failed to show menu: " .. tostring(err) .. "\n")
-    else
-        MsgC(Color(93, 210, 180), "[GCAL] Menu opened successfully!\n")
-    end
+    GCAL.Menu.OpenFrame()
 end)
 
 MsgC(Color(93, 210, 180), "[GCAL] Context menu desktop icon loaded. Hold C and open GCAL from the icon strip.\n")

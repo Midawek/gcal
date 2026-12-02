@@ -202,7 +202,6 @@ local function StartRemoteTrack(ply, trackID, name)
         return
     end
 
-    track.remoteTrackID = trackID
     remoteTracks[ply] = remoteTracks[ply] or {}
     remoteTracks[ply][trackID] = track
 end
