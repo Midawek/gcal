@@ -1379,7 +1379,6 @@ if CLIENT then
     end
 
     local function ResolveFirstPersonSequence(track, name, anim)
-        local sequenceList = track.model.GetSequenceList and (track.model:GetSequenceList() or {}) or {}
         track.seqID, track.sequenceName = ResolveSequence(track, name, anim)
 
         if track.seqID ~= -1 then
@@ -1387,7 +1386,7 @@ if CLIENT then
             return
         end
 
-        if anim.legacy and #sequenceList == 0 then
+        if anim.legacy and (track.model:GetSequenceCount() or 0) == 0 then
             if TryLegacySurrogate(track, name) then return end
             UsePoseOnlyLegacy(track, name, anim)
             return
@@ -2464,8 +2463,7 @@ if CLIENT then
         return newMatrix * inverse
     end
 
-    local function CarryGunChildren(ent, parentBone, parentOld, parentNew, solved, out)
-        local delta
+    local function CarryGunChildren(ent, parentBone, delta, solved, out, parentOld, parentNew)
         local moved = 0
         for _, child in ipairs(GetGunChildBones(ent, parentBone)) do
             if not solved[child] then
@@ -2475,13 +2473,12 @@ if CLIENT then
                 if not delta then return moved end
                 local childOld = ent:GetBoneMatrix(child)
                 if childOld then
-                    local childNew = delta * childOld
                     solved[child] = true
                     if not IsArmBone(ent, child) then
-                        out[child] = childNew
+                        out[child] = delta * childOld
                         moved = moved + 1
                     end
-                    moved = moved + CarryGunChildren(ent, child, childOld, childNew, solved, out)
+                    moved = moved + CarryGunChildren(ent, child, delta, solved, out)
                 end
             end
         end
@@ -2581,8 +2578,8 @@ if CLIENT then
         for i = 1, rootCount do
             local ent = gunRootEnts[i]
             local isVM = ent == vm
-            local moved = CarryGunChildren(ent, gunRootBones[i], gunRootOld[i], gunRootNew[i],
-                isVM and solvedVM or solvedTarget, isVM and outVM or outTarget)
+            local moved = CarryGunChildren(ent, gunRootBones[i], nil, isVM and solvedVM or solvedTarget,
+                isVM and outVM or outTarget, gunRootOld[i], gunRootNew[i])
             if isVM then carried = carried + moved end
         end
 

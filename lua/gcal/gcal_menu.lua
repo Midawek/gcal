@@ -18,7 +18,10 @@ GCAL.Menu.CollapsedAddonGroups = GCAL.Menu.CollapsedAddonGroups or {}
 GCAL.Menu.SoundOverrides = GCAL.Menu.SoundOverrides or {}
 GCAL.Menu.AnimSearch = GCAL.Menu.AnimSearch or ""
 
+local buildCache
+
 local function SortedAnimNames()
+    if buildCache and buildCache.names then return buildCache.names end
     local names = {}
 
     for name in pairs(GCAL.Anims or {}) do
@@ -29,6 +32,7 @@ local function SortedAnimNames()
         return string.lower(tostring(a)) < string.lower(tostring(b))
     end)
 
+    if buildCache then buildCache.names = names end
     return names
 end
 
@@ -153,7 +157,10 @@ local function SetGroupEnabled(names, enabled)
 end
 
 local function AnimSearchQuery()
-    return string.Trim(string.lower(tostring(GCAL.Menu.AnimSearch or "")))
+    if buildCache and buildCache.query then return buildCache.query end
+    local query = string.Trim(string.lower(tostring(GCAL.Menu.AnimSearch or "")))
+    if buildCache then buildCache.query = query end
+    return query
 end
 
 local function AnimMatchesSearch(name, anim, addonName)
@@ -175,6 +182,7 @@ local function AnimAddonName(anim)
 end
 
 local function SortedAnimGroups()
+    if buildCache and buildCache.groupNames then return buildCache.groupNames, buildCache.groups end
     local groups = {}
 
     for _, name in ipairs(SortedAnimNames()) do
@@ -194,6 +202,7 @@ local function SortedAnimGroups()
         return string.lower(a) < string.lower(b)
     end)
 
+    if buildCache then buildCache.groupNames, buildCache.groups = names, groups end
     return names, groups
 end
 
@@ -416,6 +425,9 @@ local function Alpha(color, alpha)
     return Color(color.r, color.g, color.b, alpha)
 end
 
+local colPanelSoftDim = Alpha(colPanelSoft, 150)
+local colScrollTrack = Color(255, 255, 255, 6)
+
 local function LerpColor(t, from, to)
     return Color(
         Lerp(t, from.r, to.r),
@@ -450,6 +462,8 @@ local function PrideEnabled()
     return prideConVar and prideConVar:GetBool() or false
 end
 
+local prideScratch = Color(255, 255, 255, 255)
+
 local function PrideGradientColor(fraction)
     fraction = fraction % 1
 
@@ -459,12 +473,10 @@ local function PrideGradientColor(fraction)
     local from = prideColors[index]
     local to = prideColors[index % #prideColors + 1]
 
-    return Color(
-        Lerp(blend, from.r, to.r),
-        Lerp(blend, from.g, to.g),
-        Lerp(blend, from.b, to.b),
-        255
-    )
+    prideScratch.r = Lerp(blend, from.r, to.r)
+    prideScratch.g = Lerp(blend, from.g, to.g)
+    prideScratch.b = Lerp(blend, from.b, to.b)
+    return prideScratch
 end
 
 local function PaintPrideLine(x, y, width, height)
@@ -492,7 +504,7 @@ local function DrawPrideTitle(panel, text, font, x, y, fallbackColor)
     surface.SetFont(font)
     local textWidth, textHeight = surface.GetTextSize(text)
     local screenX, screenY = panel:LocalToScreen(x, y)
-    local stripeWidth = 3
+    local stripeWidth = 6
     local phase = (RealTime() * 0.12) % 1
 
     for stripeX = 0, textWidth - 1, stripeWidth do
@@ -510,8 +522,12 @@ local function DrawPrideTitle(panel, text, font, x, y, fallbackColor)
     render.SetScissorRect(0, 0, 0, 0, false)
 end
 
-hook.Remove("Think", "GCAL_MenuPrideAccent")
+local accentFrame = -1
 local function UpdateMenuAccent()
+    local frame = FrameNumber()
+    if accentFrame == frame then return end
+    accentFrame = frame
+
     if PrideEnabled() then
         local rainbow = HSVToColor((RealTime() * 55) % 360, 0.72, 1)
         colAccent.r = rainbow.r
@@ -615,15 +631,18 @@ local function PaintButton(self, w, h)
     local strength = 0.45 + self.GCALPress * 0.2
 
     if static then
-        draw.RoundedBox(5, 0, 0, w, h, Alpha(colPanelSoft, 150))
+        draw.RoundedBox(5, 0, 0, w, h, colPanelSoftDim)
         surface.SetDrawColor(accentColor.r, accentColor.g, accentColor.b, 48)
     else
-        draw.RoundedBox(5, 0, 0, w, h, Color(
-            Lerp(tint, colPanelSoft.r, accentColor.r * strength),
-            Lerp(tint, colPanelSoft.g, accentColor.g * strength),
-            Lerp(tint, colPanelSoft.b, accentColor.b * strength),
-            225
-        ))
+        local bg = self.GCALBgColor
+        if not bg then
+            bg = Color(0, 0, 0, 225)
+            self.GCALBgColor = bg
+        end
+        bg.r = Lerp(tint, colPanelSoft.r, accentColor.r * strength)
+        bg.g = Lerp(tint, colPanelSoft.g, accentColor.g * strength)
+        bg.b = Lerp(tint, colPanelSoft.b, accentColor.b * strength)
+        draw.RoundedBox(5, 0, 0, w, h, bg)
         surface.SetDrawColor(accentColor.r, accentColor.g, accentColor.b, 50 + tint * 90)
     end
     surface.DrawOutlinedRect(0, 0, w, h, 1)
@@ -650,8 +669,14 @@ local function PaintButton(self, w, h)
             draw.RoundedBox(3, barX - 2, barY - 2, 7, barTall + 4, Alpha(accentColor, 50 * liveFrac))
         end
 
-        local barAlpha = static and 110 or math.min(160 + hover * 60 + liveFrac * 35, 255)
-        draw.RoundedBox(2, barX, barY, 3, barTall, Alpha(accentColor, barAlpha))
+        local barColor = self.GCALBarColor
+        if not barColor then
+            barColor = Color(0, 0, 0, 255)
+            self.GCALBarColor = barColor
+        end
+        barColor.r, barColor.g, barColor.b = accentColor.r, accentColor.g, accentColor.b
+        barColor.a = static and 110 or math.min(160 + hover * 60 + liveFrac * 35, 255)
+        draw.RoundedBox(2, barX, barY, 3, barTall, barColor)
     end
 
     local right = w - 10
@@ -662,15 +687,23 @@ local function PaintButton(self, w, h)
     end
 
     if self.GCALTag then
-        surface.SetFont("GCAL.Menu.Small")
-        local tagWide = surface.GetTextSize(self.GCALTag) + 12
+        if self.GCALTagWideSource ~= self.GCALTag then
+            surface.SetFont("GCAL.Menu.Small")
+            self.GCALTagWideSource = self.GCALTag
+            self.GCALTagWide = surface.GetTextSize(self.GCALTag) + 12
+        end
+        local tagWide = self.GCALTagWide
         PaintPill(right - tagWide, math.floor((h - 18) * 0.5), tagWide, 18, self.GCALTagColor or colWarn, self.GCALTag)
         right = right - tagWide - 8
     end
 
     if self.GCALValue and self.GCALValue ~= "" then
-        surface.SetFont("GCAL.Menu.Small")
-        local valueWide = surface.GetTextSize(self.GCALValue)
+        if self.GCALValueWideSource ~= self.GCALValue then
+            surface.SetFont("GCAL.Menu.Small")
+            self.GCALValueWideSource = self.GCALValue
+            self.GCALValueWide = surface.GetTextSize(self.GCALValue)
+        end
+        local valueWide = self.GCALValueWide
         draw.SimpleText(self.GCALValue, "GCAL.Menu.Small", right, h * 0.5 - 1, self.GCALValueColor or colMuted,
             TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
         right = right - valueWide - 8
@@ -751,7 +784,7 @@ local function StyleScrollBar(scroll)
     bar:SetWide(5)
     if bar.SetHideButtons then bar:SetHideButtons(true) end
     bar.Paint = function(_, w, h)
-        draw.RoundedBox(3, 0, 0, w, h, Color(255, 255, 255, 6))
+        draw.RoundedBox(3, 0, 0, w, h, colScrollTrack)
     end
     bar.btnUp.Paint = nil
     bar.btnDown.Paint = nil
@@ -969,7 +1002,7 @@ local function MakeSlider(parent, label, minValue, maxValue, decimals, value, ch
         local target = modified and 1 or 0
         self.GCALLed = math.Approach(self.GCALLed or target, target, FrameTime() * 6)
 
-        draw.RoundedBox(5, 0, 0, w, h, Alpha(colPanelSoft, 150))
+        draw.RoundedBox(5, 0, 0, w, h, colPanelSoftDim)
         surface.SetDrawColor(colAccent.r, colAccent.g, colAccent.b, 30 + 40 * self.GCALLed)
         surface.DrawOutlinedRect(0, 0, w, h, 1)
         PaintLed(8, 8, h - 16, colAccent, self.GCALLed)
@@ -1311,7 +1344,7 @@ function GCAL.Menu.BuildWindow(window)
     searchEntry:SetTooltip("Filter animations by name, addon, model, or sequence.")
     searchEntry.OnValueChange = function(_, value)
         GCAL.Menu.AnimSearch = value or ""
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshLists)
     end
 
     local columns = vgui.Create("DPanel", panel)
@@ -1792,7 +1825,7 @@ local function BuildToggleTabs(parent)
     bar:SetTall(28)
     bar:DockPadding(2, 2, 2, 2)
     bar.Paint = function(_, w, h)
-        draw.RoundedBox(5, 0, 0, w, h, Alpha(colPanelSoft, 150))
+        draw.RoundedBox(5, 0, 0, w, h, colPanelSoftDim)
         surface.SetDrawColor(colLine)
         surface.DrawOutlinedRect(0, 0, w, h, 1)
     end
@@ -1825,7 +1858,7 @@ local function BuildToggleTabs(parent)
 
             surface.PlaySound("ui/buttonclickrelease.wav")
             GCAL.Menu.ToggleTab = mode
-            timer.Simple(0, GCAL.Menu.Refresh)
+            timer.Simple(0, GCAL.Menu.RefreshLists)
         end
 
         tabs[#tabs + 1] = tab
@@ -1857,29 +1890,33 @@ local function BuildToggleColumn(scroll)
     BuildToggleAnimList(scroll, mode, isOn)
 end
 
+local function BuildLists(panel)
+    panel.ToggleScroll:Clear()
+    panel.AnimsScroll:Clear()
+    buildCache = {}
+    xpcall(function()
+        BuildToggleColumn(panel.ToggleScroll)
+        BuildAnimList(panel.AnimsScroll)
+    end, ErrorNoHaltWithStack)
+    buildCache = nil
+end
+
+function GCAL.Menu.RefreshLists()
+    local panel = GCAL.Menu.Panel
+    if not IsValid(panel) or not IsValid(panel.ToggleScroll) or not IsValid(panel.AnimsScroll) then return end
+    BuildLists(panel)
+end
+
 function GCAL.Menu.Refresh()
     local panel = GCAL.Menu.Panel
     if not IsValid(panel) then return end
-
-    if IsValid(panel.ActionsScroll) then
-        panel.ActionsScroll:Clear()
-    end
-
-    if IsValid(panel.ToggleScroll) then
-        panel.ToggleScroll:Clear()
-    end
-
-    if IsValid(panel.AnimsScroll) then
-        panel.AnimsScroll:Clear()
-    end
-
     if not IsValid(panel.ActionsScroll) or not IsValid(panel.ToggleScroll) or not IsValid(panel.AnimsScroll) then
         return
     end
 
+    panel.ActionsScroll:Clear()
     BuildActions(panel)
-    BuildToggleColumn(panel.ToggleScroll)
-    BuildAnimList(panel.AnimsScroll)
+    BuildLists(panel)
 end
 
 function GCAL.Menu.OpenFrame()

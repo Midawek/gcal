@@ -697,16 +697,25 @@ function GCAL.InstallTPIK(deps)
         local srcByTgt = track.tpikSrcByTgt or {}
         local nameByTgt = track.tpikNameByTgt or {}
         track.tpikSrcByTgt, track.tpikNameByTgt = srcByTgt, nameByTgt
-        table.Empty(srcByTgt)
-        table.Empty(nameByTgt)
-        for k, boneName in ipairs(track.bones) do
-            local tgtBoneName = targetBones[k] or boneName
-            local tgtBone = CachedBone(plyCache, ply, tgtBoneName)
-            local srcBone = CachedBone(srcCache, source, sourceBones and sourceBones[k] or boneName)
-            if tgtBone >= 0 and srcBone >= 0 and not srcByTgt[tgtBone] then
-                srcByTgt[tgtBone] = srcBone
-                nameByTgt[tgtBone] = tgtBoneName
+        local plyModel, srcModel = ply:GetModel(), source:GetModel()
+        local mapKey = track.tpikMapKey
+        if not mapKey or mapKey.bones ~= track.bones or mapKey.sourceBones ~= sourceBones
+            or mapKey.targets ~= targetBones or mapKey.plyModel ~= plyModel or mapKey.srcModel ~= srcModel then
+            table.Empty(srcByTgt)
+            table.Empty(nameByTgt)
+            for k, boneName in ipairs(track.bones) do
+                local tgtBoneName = targetBones[k] or boneName
+                local tgtBone = CachedBone(plyCache, ply, tgtBoneName)
+                local srcBone = CachedBone(srcCache, source, sourceBones and sourceBones[k] or boneName)
+                if tgtBone >= 0 and srcBone >= 0 and not srcByTgt[tgtBone] then
+                    srcByTgt[tgtBone] = srcBone
+                    nameByTgt[tgtBone] = tgtBoneName
+                end
             end
+            mapKey = mapKey or {}
+            mapKey.bones, mapKey.sourceBones, mapKey.targets = track.bones, sourceBones, targetBones
+            mapKey.plyModel, mapKey.srcModel = plyModel, srcModel
+            track.tpikMapKey = mapKey
         end
 
         ctx.ply, ctx.source, ctx.track, ctx.base = ply, source, track, baseMatrices
