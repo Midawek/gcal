@@ -260,7 +260,6 @@ function GCAL.InstallTPIK(deps)
                     m:SetTranslation(pos)
                 end
                 model:SetBoneMatrix(bone, m)
-                model:SetBonePosition(bone, pos, m:GetAngles())
                 if measure then
                     copies[bone] = m
                     if explicitBone == nil or bone == explicitBone then
@@ -306,7 +305,6 @@ function GCAL.InstallTPIK(deps)
         if not matrices then return false end
         for bone, matrix in pairs(matrices) do
             ply:SetBoneMatrix(bone, matrix)
-            ply:SetBonePosition(bone, matrix:GetTranslation(), matrix:GetAngles())
         end
         return true
     end
