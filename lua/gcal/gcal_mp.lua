@@ -76,23 +76,24 @@ if SERVER then
 
         local name = net.ReadString()
         if #name == 0 or #name > MAX_STRING then return end
-        if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
 
         if op == OP_SEGMENT then
             local lastSegment = net.ReadBool()
             if not state then return end
+            if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
             local filter = PVSFilter(ply)
             if filter then Relay(ply, op, trackID, name, lastSegment, filter) end
             return
         end
 
-        if not state and table.Count(active) >= MAX_ACTIVE_TRACKS then table.Empty(active) end
+        if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
         if not TakeToken(ply, "GCAL_MPStartTokens", "GCAL_MPStartLast", START_BUCKET_MAX, START_BUCKET_REGEN) then
             return
         end
 
         local filter = PVSFilter(ply)
         if not filter then return end
+        if not state and table.Count(active) >= MAX_ACTIVE_TRACKS then table.Empty(active) end
         active[trackID] = true
         Relay(ply, op, trackID, name, nil, filter)
     end)
@@ -178,7 +179,7 @@ local function StartRemoteTrack(ply, trackID, name)
     if not I then return end
 
     local anim = GCAL.Anims and GCAL.Anims[name]
-    if not anim or not anim.model or anim.thirdperson == false then return end
+    if not anim or not anim.model or anim.thirdperson == false or anim.local_only then return end
     if GCAL.IsAnimEnabled and not GCAL:IsAnimEnabled(name) then return end
     if GCAL.IsAnimTPIKEnabled and not GCAL:IsAnimTPIKEnabled(name) then return end
 

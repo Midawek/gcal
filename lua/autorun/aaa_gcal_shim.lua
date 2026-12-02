@@ -83,6 +83,7 @@ VManip.IsPreventQuit = VManip.IsPreventQuit or StubFalse
 VManip.QuitHolding = VManip.QuitHolding or StubEmpty
 VManip.QueueAnim = VManip.QueueAnim or StubEmpty
 VManip.PlaySegment = VManip.PlaySegment or StubFalse
+VManip.Reset = VManip.Reset or StubEmpty
 VManip.Anims = VManip.Anims or GCAL.Anims or {}
 VManip.ActiveTracks = VManip.ActiveTracks or GCAL.ActiveTracks or {}
 
@@ -103,5 +104,6 @@ end
 VMLegs.PlayAnim = VMLegs.PlayAnim or StubFalse
 VMLegs.IsActive = VMLegs.IsActive or StubFalse
 VMLegs.Remove = VMLegs.Remove or StubEmpty
+VMLegs.Reset = VMLegs.Reset or StubEmpty
 VMLegs.GetCurrentAnim = VMLegs.GetCurrentAnim or StubNil
 VMLegs.Anims = VMLegs.Anims or GCAL.Anims or {}

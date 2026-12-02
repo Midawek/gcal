@@ -128,6 +128,7 @@ function GCAL.InstallTPIK(deps)
         local model = track.thirdpersonModel
         if not IsValid(model) or track.thirdpersonMaterialsConfigured then return end
         track.thirdpersonMaterialsConfigured = true
+        model:SetSubMaterial()
 
         local extraHide = Opt(track, "hide_materials")
         if isstring(extraHide) then extraHide = { extraHide } end
@@ -657,6 +658,10 @@ function GCAL.InstallTPIK(deps)
             return
         end
 
+        local now = RealTime()
+        if now - (track.thirdpersonTPIKSmoothTime or 0) > 0.2 then track.thirdpersonTPIKSmoothing = nil end
+        track.thirdpersonTPIKSmoothTime = now
+
         local flip = GetLegacyFlipState(weapon)
         local targetBones = GetTrackTargetBones(track, weapon, flip)
         local renderAngles = ply.EyeAngles and ply:EyeAngles()
@@ -783,6 +788,7 @@ function GCAL.InstallTPIK(deps)
             else
                 final:SetAngles(LerpAngle(finalBlend, ang, tgtMatrix:GetAngles()))
             end
+            final:SetScale(tgtMatrix:GetScale())
             finalMatrices[tgtBone] = final
             ctx.count = ctx.count + 1
         end

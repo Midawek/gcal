@@ -440,8 +440,8 @@ local ANIM_TPIK_FIELDS = {
 
 local TPIK_REMOVED_UNUSED = "was removed and is ignored (it was never implemented)."
 local TPIK_REMOVED_OPTIONS = {
-    pole_source = "was removed and is ignored (the IK solver is gone).",
-    pole_native = "was removed and is ignored (the IK solver is gone).",
+    pole_source = "was removed and is ignored (the IK solver takes the pole from the animation's elbow bend).",
+    pole_native = "was removed and is ignored (the IK solver takes the pole from the animation's elbow bend).",
     blend_strength = "was removed and is ignored. Use blend_weight on the animation instead.",
     blend_curve = "was removed and is ignored. Use lerp_curve or easing_in / easing_out on the animation instead.",
     distance_fade = "was removed and is ignored. Remote players already stop rendering past 2000 units.",
@@ -738,6 +738,9 @@ local function RefreshActiveTrack(track, data)
 
     if track.tpikSequenceRequested and ResolveTPIKSequence then
         track.tpikSeqID, track.tpikSequenceName = ResolveTPIKSequence(track, track.name, data)
+        if track.tpikSeqID == -1 then
+            track.tpikSeqID, track.tpikSequenceName = track.seqID, track.sequenceName
+        end
         if IsValid(track.tpikModel) and track.tpikSeqID and track.tpikSeqID ~= -1
             and oldTpikSeqID ~= track.tpikSeqID then
             track.tpikModel:ResetSequence(track.tpikSeqID)
@@ -1418,13 +1421,14 @@ if CLIENT then
     end
 
     local function HandleSounds(track)
-        if track.soundsDone or GCAL.MuteSounds:GetBool() then return end
+        if track.soundsDone then return end
+        local muted = GCAL.MuteSounds:GetBool()
         local overridePath = GCAL.GetAnimSoundOverride and GCAL:GetAnimSoundOverride(track.name)
         local sounds = track.data.sounds
         local played = track.soundsPlayed
 
         if not sounds or next(sounds) == nil then
-            if overridePath then
+            if overridePath and not muted then
                 local ply = LocalPlayer()
                 if IsValid(ply) then
                     EmitTrackSound(ply, track, overridePath)
@@ -1439,7 +1443,7 @@ if CLIENT then
         for soundPath, time in pairs(sounds) do
             if not played[soundPath] then
                 if elapsed >= time then
-                    local ply = LocalPlayer()
+                    local ply = not muted and LocalPlayer()
                     if IsValid(ply) then
                         EmitTrackSound(ply, track, overridePath or soundPath)
                     end
@@ -1498,17 +1502,17 @@ if CLIENT then
         local anim = GCAL.Anims[name]
         if not anim then
             GCAL_Log("Failed: Animation '" .. tostring(name) .. "' not found in registry!")
-            return false
+            return false, "not_found"
         end
         if not anim.model then
             GCAL_Log("Failed: Animation '" .. tostring(name) .. "' has no model set!")
-            return false
+            return false, "no_model"
         end
 
         trackID = trackID or anim.group_name or "default"
 
-        if not LegacyAnimAllowed(name, trackID, anim) then return false end
-        if hook.Run("VManipPrePlayAnim", name) == false then return false end
+        if not LegacyAnimAllowed(name, trackID, anim) then return false, "blocked" end
+        if hook.Run("VManipPrePlayAnim", name) == false then return false, "blocked" end
 
         local existingTrack = GCAL.ActiveTracks[trackID]
         if existingTrack and not existingTrack.canInterrupt then
@@ -1520,7 +1524,7 @@ if CLIENT then
         local track = CreateTrack(name, anim)
         if not SetupSourceModels(track, anim) then
             DestroyTrackModels(track)
-            return false
+            return false, "no_model"
         end
 
         local ok, err = pcall(function()
@@ -1529,16 +1533,24 @@ if CLIENT then
         end)
         if not ok then
             DestroyTrackModels(track)
-            if err == "GCAL_Play_NoSequence" then return false end
+            if err == "GCAL_Play_NoSequence" then return false, "no_sequence" end
             error(err, 0)
         end
 
-        if GCAL.ActiveTracks[trackID] then
-            local oldTrack = GCAL.ActiveTracks[trackID]
-            if oldTrack.onInterruptCallback and isfunction(oldTrack.onInterruptCallback) then
-                xpcall(oldTrack.onInterruptCallback, ErrorNoHaltWithStack, trackID, oldTrack.name, name)
+        local oldTrack = GCAL.ActiveTracks[trackID]
+        if oldTrack then
+            if not oldTrack.interrupting then
+                oldTrack.interrupting = true
+                if isfunction(oldTrack.onInterruptCallback) then
+                    xpcall(oldTrack.onInterruptCallback, ErrorNoHaltWithStack, trackID, oldTrack.name, name)
+                end
             end
-            GCAL:StopTrack(trackID, true)
+            if GCAL.ActiveTracks[trackID] == oldTrack then GCAL:StopTrack(trackID, true) end
+            if GCAL.ActiveTracks[trackID] then
+                GCAL_Log("Track '" .. tostring(trackID) .. "' was claimed while interrupting, dropping:", name)
+                DestroyTrackModels(track)
+                return false, "replaced"
+            end
         end
 
         GCAL.ActiveTracks[trackID] = track
@@ -2275,10 +2287,15 @@ if CLIENT then
         if not IsValid(vm) or not track.bones then return end
 
         if thirdperson then
-            if IsFrameWeaponReloading(nil, weapon) then return end
+            if IsFrameWeaponReloading(nil, weapon) then
+                track.thirdpersonModelReadyFrame, track.thirdpersonModelReadyTime = nil, nil
+                return
+            end
             ApplyThirdPersonBones(track, vm, weapon, renderContext and renderContext.thirdpersonBaseMatrices)
             return
         end
+
+        if not IsValid(track.model) then return end
 
         if not skipVMSetup then
             vm:SetupBones()
@@ -2725,8 +2742,9 @@ if CLIENT then
         if not GCAL.ActiveTracks["legacy_left_arm"] and VManip and VManip.QueuedAnim then
             if IsValid(ply) and (ply:GetViewEntity() ~= ply or ply:ShouldDrawLocalPlayer()) then
                 VManip.QueuedAnim = nil
-            elseif VManip:PlayAnim(VManip.QueuedAnim) then
-                VManip.QueuedAnim = nil
+            else
+                local played, reason = VManip:PlayAnim(VManip.QueuedAnim)
+                if played or reason ~= "blocked" then VManip.QueuedAnim = nil end
             end
         end
 
@@ -3018,7 +3036,7 @@ if CLIENT then
     end)
 
     surface.CreateFont("GCAL_DebugTitle", { font = "Roboto", size = 18, weight = 700, antialias = true })
-    surface.CreateFont("GCAL_DebugText", { font = "Consolas", size = 14, weight = 500, antialias = true })
+    surface.CreateFont("GCAL_DebugText", { font = "PT Mono", size = 14, weight = 500, antialias = true })
 
     local HUD_X = 24
     local HUD_LINE = 15

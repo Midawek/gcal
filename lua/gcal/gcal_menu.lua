@@ -364,21 +364,21 @@ surface.CreateFont("GCAL.Menu.Title", {
 })
 
 surface.CreateFont("GCAL.Menu.Subtitle", {
-    font = "Trebuchet24",
+    font = "Roboto",
     size = 14,
     weight = 700,
     extended = true
 })
 
 surface.CreateFont("GCAL.Menu.Body", {
-    font = "Trebuchet24",
+    font = "Roboto",
     size = 15,
     weight = 500,
     extended = true
 })
 
 surface.CreateFont("GCAL.Menu.Small", {
-    font = "Trebuchet24",
+    font = "Roboto",
     size = 13,
     weight = 700,
     extended = true
@@ -983,6 +983,7 @@ local function MakeSlider(parent, label, minValue, maxValue, decimals, value, ch
 end
 
 local function PaintSectionTitle(w, h, title, font, color, detail, rightInset)
+    if isfunction(detail) then detail = detail() end
     surface.SetFont(font)
     local titleWide = surface.GetTextSize(title)
     draw.SimpleText(title, font, 0, h * 0.5 - 1, color, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
@@ -1199,6 +1200,9 @@ local function OpenAnimationAdjustmentEditor(name, label, x, y)
     frame:MakePopup()
     StyleFrame(frame, 64)
     frame:DockPadding(PANEL_PAD, 64 + 12, PANEL_PAD, PANEL_PAD)
+    frame.OnRemove = function()
+        timer.Simple(0, GCAL.Menu.Refresh)
+    end
 
     local fittedLabel = FitText(label, "GCAL.Menu.Title", frameWide - PANEL_PAD * 2 - 36)
     frame.GCALPaintHeader = function(self, w)
@@ -1374,6 +1378,13 @@ local function OpenAnimContextMenu(name, label)
     if HasLocalAdjustments(name) then
         local resetOption = menu:AddOption("Reset offsets/TPIK", function()
             GCAL:ClearAnimationAdjustment(name)
+
+            local editor = GCAL.Menu.AdjustmentEditor
+            if IsValid(editor) and editor.GCALAnimName == name then
+                local editorX, editorY = editor:GetPos()
+                editor:Remove()
+                OpenAnimationAdjustmentEditor(name, label, editorX, editorY)
+            end
 
             notification.AddLegacy("GCAL offsets reset for " .. label, NOTIFY_GENERIC, 2)
             GCAL.Menu.Refresh()
@@ -1609,8 +1620,8 @@ local function AddActionButton(parent, text, accent, click, tooltip)
 end
 
 local function AddSettingToggle(parent, key, text, isOn, onToggle, tooltip)
-    local btn = MakeToggle(parent, "set:" .. key, text, isOn, function()
-        onToggle(not isOn)
+    local btn = MakeToggle(parent, "set:" .. key, text, isOn(), function()
+        onToggle(not isOn())
         timer.Simple(0, GCAL.Menu.Refresh)
     end)
     btn:Dock(TOP)
@@ -1633,9 +1644,9 @@ local function BuildActions(panel)
 
     local settings = MakeSection(actions, "SETTINGS", "settings")
 
-    AddSettingToggle(settings, "debug", "Debug HUD", DebugEnabled(), ConVarToggle("gcal_debug"))
+    AddSettingToggle(settings, "debug", "Debug HUD", DebugEnabled, ConVarToggle("gcal_debug"))
 
-    AddSettingToggle(settings, "keep_open", "Keep open after C", KeepOpenEnabled(), function(on)
+    AddSettingToggle(settings, "keep_open", "Keep open after C", KeepOpenEnabled, function(on)
         RunConsoleCommand("gcal_menu_keep_open", on and "1" or "0")
 
         local window = IsValid(panel.GCALWindow) and panel.GCALWindow or panel:GetParent()
@@ -1646,12 +1657,12 @@ local function BuildActions(panel)
         end)
     end, "When enabled, click the GCAL icon once and release C.")
 
-    AddSettingToggle(settings, "conflict_popup", "Conflict popup", ConflictPopupEnabled(),
+    AddSettingToggle(settings, "conflict_popup", "Conflict popup", ConflictPopupEnabled,
         ConVarToggle("gcal_conflict_popup"),
         "Toggle the startup conflict warning popup. Console: gcal_conflict_popup 0/1.")
 
     if GCAL.InternalThirdPersonEnabled then
-        local tpikToggle = AddSettingToggle(settings, "thirdperson", "Thirdperson TPIK", ThirdPersonEnabled(),
+        local tpikToggle = AddSettingToggle(settings, "thirdperson", "Thirdperson TPIK", ThirdPersonEnabled,
             ConVarToggle("gcal_thirdperson"),
             "Applies active GCAL arm tracks to the local player model in thirdperson. "
                 .. "This is still in beta and may not work as expected.")
@@ -1660,7 +1671,7 @@ local function BuildActions(panel)
         local cloneRotateConVar = GCAL.TPIKCloneRotate or GetConVar("gcal_tpik_clone_rotate")
         if cloneRotateConVar then
             local rotateToggle = AddSettingToggle(settings, "tpik_clone_rotate", "Rotate TPIK props",
-                cloneRotateConVar:GetBool(), ConVarToggle("gcal_tpik_clone_rotate"),
+                function() return cloneRotateConVar:GetBool() end, ConVarToggle("gcal_tpik_clone_rotate"),
                 "Turns thirdperson props with the solved hand instead of only moving them. "
                     .. "Console: gcal_tpik_clone_rotate 0/1.")
             rotateToggle.GCALTag = "BETA"
@@ -1668,14 +1679,15 @@ local function BuildActions(panel)
 
         local mpConVar = GetConVar("gcal_mp_tpik")
         if mpConVar then
-            AddSettingToggle(settings, "mp_tpik", "Others' TPIK", mpConVar:GetBool(), ConVarToggle("gcal_mp_tpik"),
+            AddSettingToggle(settings, "mp_tpik", "Others' TPIK", function() return mpConVar:GetBool() end,
+                ConVarToggle("gcal_mp_tpik"),
                 "Shows other players' GCAL arm animations on their models in multiplayer. "
                     .. "Console: gcal_mp_tpik 0/1.")
         end
     end
 
     local camboneConVar = GCAL.CamBone or GetConVar("gcal_cambone")
-    AddSettingToggle(settings, "cambone", "Cambone", camboneConVar ~= nil and camboneConVar:GetBool() or false,
+    AddSettingToggle(settings, "cambone", "Cambone", function() return camboneConVar ~= nil and camboneConVar:GetBool() end,
         ConVarToggle("gcal_cambone"),
         "Lets animation attachments drive the first-person view angles (VManip-style camera bone). "
             .. "Console: gcal_cambone 0/1.")
@@ -1706,7 +1718,7 @@ local function BuildActions(panel)
     speedSlider:DockMargin(0, 0, 0, ROW_GAP)
     speedSlider:SetTooltip("Adjust global playback speed from 0.1x to 3.0x.")
 
-    AddSettingToggle(playground, "sounds", "Gesture sounds", not SoundsMuted(), function(on)
+    AddSettingToggle(playground, "sounds", "Gesture sounds", function() return not SoundsMuted() end, function(on)
         RunConsoleCommand("gcal_mute_sounds", on and "0" or "1")
     end, "Toggle sounds emitted by GCAL animations.")
 
@@ -1746,10 +1758,30 @@ local function BuildActions(panel)
         timer.Simple(0, GCAL.Menu.Refresh)
     end)
 
-    local trackCount = TrackCount()
-    local tracks = MakeSection(actions, "TRACKS", "tracks", trackCount > 0 and tostring(trackCount) or nil)
+    local tracks = MakeSection(actions, "TRACKS", "tracks", function()
+        local count = TrackCount()
+        return count > 0 and tostring(count) or nil
+    end)
+    panel.TracksBody = tracks
     BuildTracks(tracks)
 end
+
+local function RefreshTracks()
+    GCAL.Menu.TracksRefreshQueued = nil
+    local panel = GCAL.Menu.Panel
+    if not IsValid(panel) or not IsValid(panel.TracksBody) then return end
+    panel.TracksBody:Clear()
+    BuildTracks(panel.TracksBody)
+end
+
+local function QueueTracksRefresh()
+    if GCAL.Menu.TracksRefreshQueued or not IsValid(GCAL.Menu.Panel) then return end
+    GCAL.Menu.TracksRefreshQueued = true
+    timer.Simple(0, RefreshTracks)
+end
+
+hook.Add("GCALTrackStarted", "GCAL_MenuTracks", QueueTracksRefresh)
+hook.Add("GCALTrackStopped", "GCAL_MenuTracks", QueueTracksRefresh)
 
 local function BuildToggleTabs(parent)
     local current = GCAL.Menu.ToggleTab or "anims"

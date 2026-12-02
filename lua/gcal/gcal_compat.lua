@@ -201,8 +201,8 @@ end
 
 function VManip:PlayAnim(name)
     if not CLIENT then return false end
-    local res = GCAL:Play(name, LEGACY_TRACK)
-    return res and true or false
+    local res, reason = GCAL:Play(name, LEGACY_TRACK)
+    return res and true or false, reason
 end
 
 function VManip:IsActive()
@@ -215,10 +215,10 @@ function VManip:IsValid()
     return track ~= nil and IsValid(track.model)
 end
 
-function VManip:Remove()
+function VManip.Remove()
     if not CLIENT then return end
-    if self:IsActive() then
-        hook.Run("VManipPreRemove", self:GetCurrentAnim())
+    if VManip:IsActive() then
+        hook.Run("VManipPreRemove", VManip:GetCurrentAnim())
     end
 
     VManip.QueuedAnim = nil
@@ -312,9 +312,8 @@ function VManip:GetAnim(name)
     return GCAL.Anims[name]
 end
 
-function VManip:Reset()
-    self:Remove()
-    VManip.QueuedAnim = nil
+function VManip.Reset()
+    VManip.Remove()
 end
 
 function VMLegs:RegisterAnim(arg1, arg2, arg3)
@@ -333,7 +332,8 @@ function VMLegs:RegisterAnim(arg1, arg2, arg3)
         upwardboost = data.upwardboost or 0,
         sequence = name,
         thirdperson = false,
-        cambone = false
+        cambone = false,
+        addon_name = data.addon_name or data.addon or GCAL.CurrentRegistrationSource or "Legacy VMLegs"
     })
 end
 
@@ -357,9 +357,13 @@ function VMLegs:GetCurrentAnim()
     return track.name
 end
 
-function VMLegs:Remove()
+function VMLegs.Remove()
     if not CLIENT then return end
     GCAL:StopTrack(LEGS_TRACK)
+end
+
+function VMLegs.Reset()
+    VMLegs.Remove()
 end
 
 do
@@ -407,11 +411,12 @@ local function GCAL_ImportLegacy()
             table.insert(GCAL.ImportedFiles, fullPath)
             if SERVER then
                 AddCSLuaFile(fullPath)
+            else
+                local previousSource = GCAL.CurrentRegistrationSource
+                GCAL.CurrentRegistrationSource = string.StripExtension(v)
+                include(fullPath)
+                GCAL.CurrentRegistrationSource = previousSource
             end
-            local previousSource = GCAL.CurrentRegistrationSource
-            GCAL.CurrentRegistrationSource = string.StripExtension(v)
-            include(fullPath)
-            GCAL.CurrentRegistrationSource = previousSource
         end
     end
 
