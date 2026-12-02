@@ -11,7 +11,7 @@ GCAL (short for Garry's Mod Compliant Armature Layer) is a offhand (left hand , 
 ## How to use github version?
 
 Use this visual guide to download the newest github version of GCAL
-<img>https://i.imgur.com/ewgnTq6.png</img>
+<img src="https://i.imgur.com/ewgnTq6.png"></img>
 
 Unpack the zip in your `addons` folder located at `GarrysMod\garrysmod\addons\` (GarrysMod is your installation folder, if you are using github you are knowledgeable enough to do that yourself.)
 
