@@ -181,6 +181,9 @@ function GCAL.InstallTPIK(deps)
         return map
     end
 
+    local cloneShiftVec = Vector(0, 0, 0)
+    local cloneCopies = {}
+
     local function PrepareClone(track, handPos, cloneShift, cloneAngles, handDelta)
         local model = track.thirdpersonModel
         local source = GetSourceModel(track)
@@ -188,6 +191,7 @@ function GCAL.InstallTPIK(deps)
         if not IsValid(source) then return end
 
         track.thirdpersonModelReadyFrame = nil
+        track.thirdpersonModelReadyTime = nil
         track.debugThirdPersonModelDistance = nil
 
         ConfigureCloneMaterials(track)
@@ -227,7 +231,8 @@ function GCAL.InstallTPIK(deps)
         local cloneOffsets = Opt(track, "model_offset")
         local offsetByBone = istable(cloneOffsets) and GetCloneOffsetMap(track, model, cloneOffsets) or nil
 
-        local shift = Vector(0, 0, 0)
+        local shift = cloneShiftVec
+        shift.x, shift.y, shift.z = 0, 0, 0
         if cloneShift and not handDelta then shift:Add(cloneShift) end
         if cloneOffsetX ~= 0 or cloneOffsetY ~= 0 or cloneOffsetZ ~= 0 then
             if cloneAngles then
@@ -239,7 +244,11 @@ function GCAL.InstallTPIK(deps)
         end
         local hasShift = not shift:IsZero()
 
-        local copies = measure and {} or nil
+        local copies = nil
+        if measure then
+            copies = cloneCopies
+            table.Empty(copies)
+        end
         for bone = 0, model:GetBoneCount() - 1 do
             local m = source:GetBoneMatrix(bone) or model:GetBoneMatrix(bone)
             if m then
@@ -255,6 +264,7 @@ function GCAL.InstallTPIK(deps)
                     m:SetTranslation(pos)
                 end
                 model:SetBoneMatrix(bone, m)
+                model:SetBonePosition(bone, pos, m:GetAngles())
                 if measure then
                     copies[bone] = m
                     if explicitBone == nil or bone == explicitBone then
@@ -300,6 +310,7 @@ function GCAL.InstallTPIK(deps)
         if not matrices then return false end
         for bone, matrix in pairs(matrices) do
             ply:SetBoneMatrix(bone, matrix)
+            ply:SetBonePosition(bone, matrix:GetTranslation(), matrix:GetAngles())
         end
         return true
     end
@@ -319,10 +330,10 @@ function GCAL.InstallTPIK(deps)
         return Vector(0, 0, 0)
     end
 
-    local function ReadSolveOptions(track, renderAngles)
+    local function ReadSolveOptions(track, renderAngles, dt)
         local clampRadius = (tonumber(Opt(track, "target_radius")) or 38) + OptAdd(track, "target_radius")
         local smoothing = math.Clamp((tonumber(Opt(track, "smoothing")) or 18) + OptAdd(track, "smoothing"), 0, 60)
-        local smoothAlpha = smoothing > 0 and math.Clamp(1 - math.exp(-smoothing * RealFrameTime()), 0, 1) or 0
+        local smoothAlpha = smoothing > 0 and math.Clamp(1 - math.exp(-smoothing * dt), 0, 1) or 0
 
         local adj = GCAL:GetTPIKAdjustment(track.name)
         local adjustPos = adj.pos
@@ -583,7 +594,9 @@ function GCAL.InstallTPIK(deps)
         return true
     end
 
-    local function CarryChildren(ply, parentBone, baseMatrices, finalMatrices, carried)
+    local carriedScratch = {}
+
+    local function CarryChildren(ply, parentBone, baseMatrices, finalMatrices, carried, pool)
         if carried[parentBone] then return end
         carried[parentBone] = true
         local delta
@@ -596,11 +609,20 @@ function GCAL.InstallTPIK(deps)
                         local inverse = baseParent and solvedParent and baseParent:GetInverse()
                         delta = inverse and solvedParent * inverse or false
                     end
-                    if delta then finalMatrices[childBone] = delta * baseChild end
+                    if delta then
+                        local m = pool[childBone]
+                        if not m then
+                            m = Matrix()
+                            pool[childBone] = m
+                        end
+                        m:Set(delta)
+                        m:Mul(baseChild)
+                        finalMatrices[childBone] = m
+                    end
                 end
             end
             if finalMatrices[childBone] then
-                CarryChildren(ply, childBone, baseMatrices, finalMatrices, carried)
+                CarryChildren(ply, childBone, baseMatrices, finalMatrices, carried, pool)
             end
         end
     end
@@ -652,8 +674,10 @@ function GCAL.InstallTPIK(deps)
         end
 
         local now = RealTime()
-        if now - (track.thirdpersonTPIKSmoothTime or 0) > 0.2 then track.thirdpersonTPIKSmoothing = nil end
-        track.thirdpersonTPIKSmoothTime = now
+        local frame = FrameNumber()
+        local lastFrame = track.thirdpersonTPIKSmoothFrame
+        if not lastFrame or frame - lastFrame > 1 then track.thirdpersonTPIKSmoothing = nil end
+        local dt = math.Clamp(now - (track.thirdpersonTPIKSmoothTime or now), 0, 0.1)
 
         local flip = GetLegacyFlipState(weapon)
         local targetBones = GetTrackTargetBones(track, weapon, flip)
@@ -663,7 +687,8 @@ function GCAL.InstallTPIK(deps)
         source:SetModelScale(GetTrackModelScale(track, weapon, flip))
         source:SetupBones()
 
-        local blend = math.Clamp(GetTrackBlendFactor(track, track.lerpVal or 1, track.lerpCurve or 1), 0, 1)
+        local rawBlend = GetTrackBlendFactor(track, track.lerpVal or 1, track.lerpCurve or 1)
+        local blend = math.Clamp(rawBlend, 0, 1)
 
         local plyCache, srcCache = BoneCache(ply), BoneCache(source)
 
@@ -675,10 +700,9 @@ function GCAL.InstallTPIK(deps)
         local useIK = Opt(track, "ik") ~= false and (not GCAL.TPIKUseIK or GCAL.TPIKUseIK:GetBool())
         local offset = useIK and GetAnchorOffset(ply, plyCache, source, srcCache, baseMatrices)
             or GetShoulderOffset(ply, plyCache, source, srcCache, baseMatrices)
-        local clampRadius, smoothing, smoothAlpha, tpikAdjustAng, tpikPosDelta = ReadSolveOptions(track, renderAngles)
+        local clampRadius, smoothing, smoothAlpha, tpikAdjustAng, tpikPosDelta = ReadSolveOptions(track, renderAngles, dt)
 
         local finalMatrices = {}
-        local carried = {}
         local sourceBones = track.sourceBones
         local pool = track.thirdpersonMatrixPool
         if not pool then
@@ -695,6 +719,7 @@ function GCAL.InstallTPIK(deps)
             or mapKey.targets ~= targetBones or mapKey.plyModel ~= plyModel or mapKey.srcModel ~= srcModel then
             table.Empty(srcByTgt)
             table.Empty(nameByTgt)
+            track.thirdpersonTPIKSmoothing = nil
             for k, boneName in ipairs(track.bones) do
                 local tgtBoneName = targetBones[k] or boneName
                 local tgtBone = CachedBone(plyCache, ply, tgtBoneName)
@@ -770,7 +795,7 @@ function GCAL.InstallTPIK(deps)
                 pos, ang = SmoothBonePose(track, tgtBone, pos, ang, smoothAlpha, spinePos, spineAng)
             end
 
-            local finalBlend = rules.blend or blend
+            local finalBlend = rules.blend or rawBlend
             tgtPos.x = pos.x + (tgtPos.x - pos.x) * finalBlend
             tgtPos.y = pos.y + (tgtPos.y - pos.y) * finalBlend
             tgtPos.z = pos.z + (tgtPos.z - pos.z) * finalBlend
@@ -794,15 +819,20 @@ function GCAL.InstallTPIK(deps)
             ctx.count = ctx.count + 1
         end
 
-        for _, name in ipairs(UPPER_ARM) do
-            local upper = CachedBone(plyCache, ply, name)
-            if upper >= 0 and finalMatrices[upper] then
-                CarryChildren(ply, upper, baseMatrices, finalMatrices, carried)
+        if solvedArms < 2 then
+            table.Empty(carriedScratch)
+            for _, name in ipairs(UPPER_ARM) do
+                local upper = CachedBone(plyCache, ply, name)
+                if upper >= 0 and finalMatrices[upper] then
+                    CarryChildren(ply, upper, baseMatrices, finalMatrices, carriedScratch, pool)
+                end
             end
         end
 
         track.thirdpersonBoneMatrices = finalMatrices
-        track.thirdpersonSolveFrame = FrameNumber()
+        track.thirdpersonSolveFrame = frame
+        track.thirdpersonTPIKSmoothFrame = frame
+        track.thirdpersonTPIKSmoothTime = now
         ApplyCached(track, ply)
 
         track.debugTargetEntity = ply

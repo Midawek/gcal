@@ -50,6 +50,10 @@ local function AnimCookieKey(prefix, name)
 end
 
 local function CachedAnimFlag(cache, prefix, name)
+    if type(name) ~= "string" then
+        return true
+    end
+
     if cache[name] ~= nil then
         return not cache[name]
     end
@@ -102,6 +106,10 @@ local function SetGroupTPIKEnabled(names, enabled)
 end
 
 local function AnimSoundOverride(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+
     if GCAL.Menu.SoundOverrides[name] ~= nil then
         return GCAL.Menu.SoundOverrides[name] ~= "" and GCAL.Menu.SoundOverrides[name] or nil
     end
@@ -135,7 +143,7 @@ local function SetAnimEnabled(name, enabled)
         for _, id in ipairs(GCAL:GetActiveTrackIDs()) do
             local track = GCAL.ActiveTracks[id]
             if track and track.name == name then
-                GCAL:StopTrack(id)
+                GCAL:StopTrack(id, true)
             end
         end
     end
@@ -222,6 +230,18 @@ local function GroupHasLegacyAnim(names)
     end
 
     return false
+end
+
+local function WithoutLegacyAnims(names)
+    local kept = {}
+    for _, name in ipairs(names) do
+        local anim = GCAL.Anims[name]
+        if not (anim and anim.legacy) then
+            kept[#kept + 1] = name
+        end
+    end
+
+    return kept
 end
 
 local function DebugEnabled()
@@ -339,15 +359,24 @@ local function LocalAdjustmentValue(name, field)
     return GCAL:GetAnimationAdjustmentValue(name, field.key)
 end
 
-local function HasLocalAdjustments(name)
-    local hasAdjustments = false
-    EachAdjustmentField(function(field)
-        if math.abs(LocalAdjustmentValue(name, field)) > 0.001 then
-            hasAdjustments = true
-        end
-    end)
+local cloneAdjustmentKeys = {"clone_offset_x", "clone_offset_y", "clone_offset_z"}
 
-    return hasAdjustments
+local function HasLocalAdjustments(name)
+    for _, group in ipairs(adjustmentFieldGroups) do
+        for _, field in ipairs(group.fields) do
+            if math.abs(LocalAdjustmentValue(name, field)) > 0.001 then
+                return true
+            end
+        end
+    end
+
+    for _, key in ipairs(cloneAdjustmentKeys) do
+        if math.abs(GCAL:GetAnimationAdjustmentValue(name, key)) > 0.001 then
+            return true
+        end
+    end
+
+    return false
 end
 
 local PANEL_PAD = 16
@@ -414,16 +443,29 @@ local function Alpha(color, alpha)
     return Color(color.r, color.g, color.b, alpha)
 end
 
+local alphaScratch = Color(255, 255, 255, 255)
+local lerpScratch = Color(255, 255, 255, 255)
+
+local function AlphaTmp(color, alpha)
+    alphaScratch.r = color.r
+    alphaScratch.g = color.g
+    alphaScratch.b = color.b
+    alphaScratch.a = alpha
+    return alphaScratch
+end
+
 local colPanelSoftDim = Alpha(colPanelSoft, 150)
+local colMutedSoft = Alpha(colMuted, 200)
+local colCloseIdle = Color(255, 255, 255, 8)
+local colHoverWash = Color(255, 255, 255, 255)
 local colScrollTrack = Color(255, 255, 255, 6)
 
 local function LerpColor(t, from, to)
-    return Color(
-        Lerp(t, from.r, to.r),
-        Lerp(t, from.g, to.g),
-        Lerp(t, from.b, to.b),
-        Lerp(t, from.a or 255, to.a or 255)
-    )
+    lerpScratch.r = Lerp(t, from.r, to.r)
+    lerpScratch.g = Lerp(t, from.g, to.g)
+    lerpScratch.b = Lerp(t, from.b, to.b)
+    lerpScratch.a = Lerp(t, from.a or 255, to.a or 255)
+    return lerpScratch
 end
 
 local function Smooth(current, target, speed)
@@ -531,7 +573,7 @@ local function UpdateMenuAccent()
 end
 
 local function PaintPill(x, y, w, h, color, text)
-    draw.RoundedBox(5, x, y, w, h, Alpha(color, 26))
+    draw.RoundedBox(5, x, y, w, h, AlphaTmp(color, 26))
     surface.SetDrawColor(color.r, color.g, color.b, 150)
     surface.DrawOutlinedRect(x, y, w, h, 1)
     draw.SimpleText(text, "GCAL.Menu.Small", x + w * 0.5, y + h * 0.5 - 1, color, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
@@ -559,22 +601,28 @@ local function DrawHeaderLogo(x, glow)
     return x + logoWidth + 14
 end
 
+local chevronBase = {{0, 0}, {0, 0}, {0, 0}}
+local chevronPoly = {{x = 0, y = 0}, {x = 0, y = 0}, {x = 0, y = 0}}
+
 local function DrawChevron(cx, cy, size, openFrac, color)
     local angle = math.rad(-90 * (1 - openFrac))
     local c, s = math.cos(angle), math.sin(angle)
-    local base = {{-size, -size * 0.4}, {size, -size * 0.4}, {0, size * 0.6}}
-    local poly = {}
+    local top = -size * 0.4
 
-    for i, point in ipairs(base) do
-        poly[i] = {
-            x = cx + point[1] * c - point[2] * s,
-            y = cy + point[1] * s + point[2] * c
-        }
+    chevronBase[1][1], chevronBase[1][2] = -size, top
+    chevronBase[2][1], chevronBase[2][2] = size, top
+    chevronBase[3][1], chevronBase[3][2] = 0, size * 0.6
+
+    for i = 1, 3 do
+        local point = chevronBase[i]
+        local out = chevronPoly[i]
+        out.x = cx + point[1] * c - point[2] * s
+        out.y = cy + point[1] * s + point[2] * c
     end
 
     draw.NoTexture()
     surface.SetDrawColor(color)
-    surface.DrawPoly(poly)
+    surface.DrawPoly(chevronPoly)
 end
 
 local function PaintLed(x, y, tall, color, frac)
@@ -582,9 +630,9 @@ local function PaintLed(x, y, tall, color, frac)
     surface.DrawOutlinedRect(x, y, 3, tall, 1)
     if frac <= 0.01 then return end
 
-    draw.RoundedBox(3, x - 2, y - 2, 7, tall + 4, Alpha(color, 40 * frac))
+    draw.RoundedBox(3, x - 2, y - 2, 7, tall + 4, AlphaTmp(color, 40 * frac))
     local fillTall = math.max(1, math.Round(tall * frac))
-    draw.RoundedBox(1, x, y + tall - fillTall, 3, fillTall, Alpha(color, 235))
+    draw.RoundedBox(1, x, y + tall - fillTall, 3, fillTall, AlphaTmp(color, 235))
 end
 
 local activeNamesFrame = -1
@@ -655,7 +703,7 @@ local function PaintButton(self, w, h)
         local liveFrac = self.GCALLiveFrac
 
         if liveFrac > 0.01 then
-            draw.RoundedBox(3, barX - 2, barY - 2, 7, barTall + 4, Alpha(accentColor, 50 * liveFrac))
+            draw.RoundedBox(3, barX - 2, barY - 2, 7, barTall + 4, AlphaTmp(accentColor, 50 * liveFrac))
         end
 
         local barColor = self.GCALBarColor
@@ -780,7 +828,7 @@ local function StyleScrollBar(scroll)
     bar.btnGrip.Paint = function(self, w, h)
         local hot = self:IsHovered() or bar.Dragging
         self.GCALHover = Smooth(self.GCALHover or 0, hot and 1 or 0, 12)
-        draw.RoundedBox(3, 0, 0, w, h, Alpha(colAccent, 115 + 100 * self.GCALHover))
+        draw.RoundedBox(3, 0, 0, w, h, AlphaTmp(colAccent, 115 + 100 * self.GCALHover))
     end
 end
 
@@ -798,19 +846,19 @@ local function StyleTextEntry(entry, placeholder)
         self.GCALFocus = Smooth(self.GCALFocus or 0, focused and 1 or 0, 12)
 
         draw.RoundedBox(5, 0, 0, w, h, colPanelSoft)
-        surface.SetDrawColor(LerpColor(self.GCALFocus, colLine, Alpha(colAccent, 170)))
+        surface.SetDrawColor(LerpColor(self.GCALFocus, colLine, AlphaTmp(colAccent, 170)))
         surface.DrawOutlinedRect(0, 0, w, h, 1)
 
         local text = self:GetText()
         local hint = self:GetPlaceholderText()
         if (not text or text == "") and hint and hint ~= "" then
             self:SetText(hint)
-            self:DrawTextEntryText(colMuted, Alpha(colAccent, 90), colAccent)
+            self:DrawTextEntryText(colMuted, AlphaTmp(colAccent, 90), colAccent)
             self:SetText("")
             return
         end
 
-        self:DrawTextEntryText(colText, Alpha(colAccent, 90), colAccent)
+        self:DrawTextEntryText(colText, AlphaTmp(colAccent, 90), colAccent)
     end
 
     return entry
@@ -822,7 +870,7 @@ local function StyleCloseButton(btn)
         self.GCALHover = Smooth(self.GCALHover or 0, self:IsHovered() and 1 or 0, 14)
         local hover = self.GCALHover
 
-        draw.RoundedBox(4, 2, 2, w - 4, h - 4, LerpColor(hover, Color(255, 255, 255, 8), Alpha(colBad, 70)))
+        draw.RoundedBox(4, 2, 2, w - 4, h - 4, LerpColor(hover, colCloseIdle, AlphaTmp(colBad, 70)))
 
         local cx, cy = math.floor(w * 0.5), math.floor(h * 0.5)
         surface.SetDrawColor(LerpColor(hover, colMuted, colBad))
@@ -902,9 +950,9 @@ local function StyleMenu(menu)
                 self.GCALHover = Smooth(self.GCALHover or 0, self:IsHovered() and 1 or 0, 14)
 
                 if self.GCALHover > 0.01 then
-                    draw.RoundedBox(4, 3, 1, w - 6, h - 2, Alpha(accent, 55 * self.GCALHover))
+                    draw.RoundedBox(4, 3, 1, w - 6, h - 2, AlphaTmp(accent, 55 * self.GCALHover))
                 end
-                draw.RoundedBox(2, 8, 7, 3, h - 14, Alpha(accent, 90 + 130 * self.GCALHover))
+                draw.RoundedBox(2, 8, 7, 3, h - 14, AlphaTmp(accent, 90 + 130 * self.GCALHover))
             end
         else
             child:SetTall(9)
@@ -944,9 +992,9 @@ local function MakeSlider(parent, label, minValue, maxValue, decimals, value, ch
         self.GCALFocus = Smooth(self.GCALFocus or 0, focused and 1 or 0, 12)
 
         draw.RoundedBox(4, 0, 0, w, h, colBg)
-        surface.SetDrawColor(LerpColor(self.GCALFocus, colLine, Alpha(colAccent, 170)))
+        surface.SetDrawColor(LerpColor(self.GCALFocus, colLine, AlphaTmp(colAccent, 170)))
         surface.DrawOutlinedRect(0, 0, w, h, 1)
-        self:DrawTextEntryText(colText, Alpha(colAccent, 90), colAccent)
+        self:DrawTextEntryText(colText, AlphaTmp(colAccent, 90), colAccent)
     end
 
     local track = slider.Slider
@@ -973,7 +1021,7 @@ local function MakeSlider(parent, label, minValue, maxValue, decimals, value, ch
 
         local fromX, toX = math.min(anchorX, knobX), math.max(anchorX, knobX)
         if toX - fromX >= 1 then
-            draw.RoundedBox(1, fromX, y, toX - fromX, 2, Alpha(colAccent, 210))
+            draw.RoundedBox(1, fromX, y, toX - fromX, 2, AlphaTmp(colAccent, 210))
         end
     end
 
@@ -981,7 +1029,7 @@ local function MakeSlider(parent, label, minValue, maxValue, decimals, value, ch
         local hot = self:IsHovered() or self:IsDown() or track:IsEditing()
         self.GCALHover = Smooth(self.GCALHover or 0, hot and 1 or 0, 14)
 
-        draw.RoundedBox(4, 0, 0, w, h, LerpColor(self.GCALHover, Alpha(colAccent, 205), colAccent))
+        draw.RoundedBox(4, 0, 0, w, h, LerpColor(self.GCALHover, AlphaTmp(colAccent, 205), colAccent))
         surface.SetDrawColor(colPanel.r, colPanel.g, colPanel.b, 170)
         surface.DrawRect(math.floor(w * 0.5) - 1, 4, 2, h - 8)
     end
@@ -1095,7 +1143,7 @@ local function MakeSubheader(parent, title)
     row:DockMargin(0, 2, 0, ROW_GAP)
     row:SetTall(18)
     row.Paint = function(_, w, h)
-        PaintSectionTitle(w, h, title, "GCAL.Menu.Small", Alpha(colMuted, 200), nil, 0)
+        PaintSectionTitle(w, h, title, "GCAL.Menu.Small", colMutedSoft, nil, 0)
     end
 
     return row
@@ -1223,7 +1271,7 @@ local function OpenAnimationAdjustmentEditor(name, label, x, y)
     StyleFrame(frame, 64)
     frame:DockPadding(PANEL_PAD, 64 + 12, PANEL_PAD, PANEL_PAD)
     frame.OnRemove = function()
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshLists)
     end
 
     local fittedLabel = FitText(label, "GCAL.Menu.Title", frameWide - PANEL_PAD * 2 - 36)
@@ -1247,7 +1295,6 @@ local function OpenAnimationAdjustmentEditor(name, label, x, y)
         frame:Close()
         timer.Simple(0, function()
             OpenAnimationAdjustmentEditor(name, label, frameX, frameY)
-            GCAL.Menu.Refresh()
         end)
     end)
     resetButton:Dock(BOTTOM)
@@ -1333,7 +1380,11 @@ function GCAL.Menu.BuildWindow(window)
     searchEntry:SetTooltip("Filter animations by name, addon, model, or sequence.")
     searchEntry.OnValueChange = function(_, value)
         GCAL.Menu.AnimSearch = value or ""
-        timer.Simple(0, GCAL.Menu.RefreshLists)
+        timer.Create("GCAL_MenuSearch", 0.15, 1, function()
+            if IsValid(searchEntry) then
+                GCAL.Menu.RefreshLists()
+            end
+        end)
     end
 
     local columns = vgui.Create("DPanel", panel)
@@ -1404,12 +1455,15 @@ local function OpenAnimContextMenu(name, label)
             local editor = GCAL.Menu.AdjustmentEditor
             if IsValid(editor) and editor.GCALAnimName == name then
                 local editorX, editorY = editor:GetPos()
-                editor:Remove()
-                OpenAnimationAdjustmentEditor(name, label, editorX, editorY)
+                GCAL.Menu.AdjustmentEditor = nil
+                editor:Close()
+                timer.Simple(0, function()
+                    OpenAnimationAdjustmentEditor(name, label, editorX, editorY)
+                end)
             end
 
             notification.AddLegacy("GCAL offsets reset for " .. label, NOTIFY_GENERIC, 2)
-            GCAL.Menu.Refresh()
+            GCAL.Menu.RefreshLists()
         end)
         resetOption.GCALAccent = colWarn
     end
@@ -1422,7 +1476,7 @@ local function OpenAnimContextMenu(name, label)
                 local cleared = string.Trim(tostring(value or "")) == ""
                 notification.AddLegacy("GCAL custom sound " .. (cleared and "cleared" or "set") .. " for " .. label,
                     NOTIFY_GENERIC, 2)
-                GCAL.Menu.Refresh()
+                GCAL.Menu.RefreshLists()
             end)
     end)
 
@@ -1430,7 +1484,7 @@ local function OpenAnimContextMenu(name, label)
         local clearOption = menu:AddOption("Clear custom sound", function()
             SetAnimSoundOverride(name, "")
             notification.AddLegacy("GCAL custom sound cleared for " .. label, NOTIFY_GENERIC, 2)
-            GCAL.Menu.Refresh()
+            GCAL.Menu.RefreshLists()
         end)
         clearOption.GCALAccent = colWarn
     end
@@ -1463,7 +1517,7 @@ local function BuildAnimList(scroll)
         local matchedAnims = matchedByGroup[addonName]
         if #matchedAnims == 0 then continue end
 
-        local hasLegacy = GroupHasLegacyAnim(groups[addonName])
+        local hasLegacy = GroupHasLegacyAnim(matchedAnims)
         local groupRow = MakeStaticRow(scroll, addonName, hasLegacy and colWarn or colMuted)
         groupRow:Dock(TOP)
         groupRow:DockMargin(0, 0, 0, ROW_GAP)
@@ -1547,6 +1601,9 @@ local function BuildToggleAnimList(scroll, mode, isOn)
 
     for _, addonName in ipairs(groupNames) do
         local matchedAnims = MatchedGroupAnims(groups[addonName], addonName)
+        if tpikMode then
+            matchedAnims = WithoutLegacyAnims(matchedAnims)
+        end
         if #matchedAnims == 0 then continue end
 
         local enabledCount = 0
@@ -1564,9 +1621,9 @@ local function BuildToggleAnimList(scroll, mode, isOn)
                 else
                     SetGroupEnabled(matchedAnims, not allEnabled)
                 end
-                notification.AddLegacy("GCAL " .. (allEnabled and "disabled " or "enabled ") .. addonName,
-                    NOTIFY_GENERIC, 2)
-                timer.Simple(0, GCAL.Menu.Refresh)
+                notification.AddLegacy("GCAL " .. (tpikMode and "TPIK " or "") .. (allEnabled and "disabled " or "enabled ")
+                    .. #matchedAnims .. " animations in " .. addonName, NOTIFY_GENERIC, 2)
+                timer.Simple(0, GCAL.Menu.RefreshLists)
             end)
         groupButton:Dock(TOP)
         groupButton:DockMargin(0, 0, 0, collapsed and 6 or ROW_GAP)
@@ -1577,7 +1634,7 @@ local function BuildToggleAnimList(scroll, mode, isOn)
 
         groupButton.DoRightClick = function()
             GCAL.Menu.CollapsedAddonGroups[addonName] = not collapsed
-            timer.Simple(0, GCAL.Menu.Refresh)
+            timer.Simple(0, GCAL.Menu.RefreshLists)
         end
 
         if not collapsed then
@@ -1592,7 +1649,7 @@ local function BuildToggleAnimList(scroll, mode, isOn)
                     end
                     notification.AddLegacy("GCAL " .. (tpikMode and "TPIK " or "")
                         .. (isOn(name) and "enabled " or "disabled ") .. label, NOTIFY_GENERIC, 2)
-                    timer.Simple(0, GCAL.Menu.Refresh)
+                    timer.Simple(0, GCAL.Menu.RefreshLists)
                 end, colAccent, 14)
 
                 btn:Dock(TOP)
@@ -1620,7 +1677,6 @@ local function BuildTracks(parent)
         local text = tostring(id) .. "  /  " .. tostring(track.name or "unknown")
         local btn = MakeButton(parent, text, colBad, function()
             GCAL:StopTrack(id)
-            GCAL.Menu.Refresh()
         end)
 
         btn:Dock(TOP)
@@ -1714,17 +1770,16 @@ local function BuildActions(panel)
 
     AddActionButton(bulk, "Stop all animations", colBad, function()
         GCAL:StopAllTracks()
-        GCAL.Menu.Refresh()
     end)
 
     AddActionButton(bulk, "Enable all animations", colAccent, function()
         SetAllAnimsEnabled(true)
-        GCAL.Menu.Refresh()
+        GCAL.Menu.RefreshLists()
     end)
 
     AddActionButton(bulk, "Disable all animations", colWarn, function()
         SetAllAnimsEnabled(false)
-        GCAL.Menu.Refresh()
+        GCAL.Menu.RefreshLists()
     end)
 
     local playground = MakeSection(actions, "PLAYGROUND", "playground")
@@ -1827,11 +1882,12 @@ local function BuildToggleTabs(parent)
             self.GCALHover = Smooth(self.GCALHover or 0, self:IsHovered() and 1 or 0, 12)
 
             if active then
-                draw.RoundedBox(4, 0, 0, w, h, Alpha(colAccent, 60))
+                draw.RoundedBox(4, 0, 0, w, h, AlphaTmp(colAccent, 60))
                 surface.SetDrawColor(colAccent.r, colAccent.g, colAccent.b, 150)
                 surface.DrawOutlinedRect(0, 0, w, h, 1)
             elseif self.GCALHover > 0.01 then
-                draw.RoundedBox(4, 0, 0, w, h, Color(255, 255, 255, 10 * self.GCALHover))
+                colHoverWash.a = 10 * self.GCALHover
+                draw.RoundedBox(4, 0, 0, w, h, colHoverWash)
             end
 
             draw.SimpleText(text, "GCAL.Menu.Small", w * 0.5, h * 0.5 - 1,
@@ -1865,6 +1921,10 @@ local function BuildToggleColumn(scroll)
     local isOn = mode == "tpik" and AnimTPIKEnabled or AnimEnabled
 
     local names = SortedAnimNames()
+    if mode == "tpik" then
+        names = WithoutLegacyAnims(names)
+    end
+
     local onCount = 0
     for _, name in ipairs(names) do
         if isOn(name) then onCount = onCount + 1 end

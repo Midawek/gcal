@@ -86,14 +86,22 @@ if SERVER then
             return
         end
 
-        if not TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then return end
-        if not TakeToken(ply, "GCAL_MPStartTokens", "GCAL_MPStartLast", START_BUCKET_MAX, START_BUCKET_REGEN) then
+        if not state and table.Count(active) >= MAX_ACTIVE_TRACKS then return end
+
+        local filter
+        if TakeToken(ply, "GCAL_MPStartTokens", "GCAL_MPStartLast", START_BUCKET_MAX, START_BUCKET_REGEN)
+            and TakeToken(ply, "GCAL_MPTokens", "GCAL_MPLast", BUCKET_MAX, BUCKET_REGEN) then
+            filter = PVSFilter(ply)
+        end
+
+        if not filter then
+            if state then
+                active[trackID] = nil
+                Relay(ply, OP_STOP, trackID)
+            end
             return
         end
 
-        local filter = PVSFilter(ply)
-        if not filter then return end
-        if not state and table.Count(active) >= MAX_ACTIVE_TRACKS then table.Empty(active) end
         active[trackID] = true
         Relay(ply, op, trackID, name, nil, filter)
     end)
@@ -274,7 +282,8 @@ hook.Add("Think", "GCAL_MP_UpdateRemote", function()
     end
 end)
 
-hook.Add("EntityRemoved", "GCAL_MP_Cleanup", function(ent)
+hook.Add("EntityRemoved", "GCAL_MP_Cleanup", function(ent, fullUpdate)
+    if fullUpdate then return end
     if remoteTracks[ent] then RemoveAllRemoteTracks(ent) end
 end)
 

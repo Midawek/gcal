@@ -205,7 +205,14 @@ function VManip:PlayAnim(name)
     return res and true or false, reason
 end
 
+GCAL.VManipPlayAnim = VManip.PlayAnim
+
 function VManip:IsActive()
+    local track = LegacyTrack()
+    return track ~= nil and IsValid(track.model)
+end
+
+function GCAL:IsLegacyBlendActive()
     local track = LegacyTrack()
     return track ~= nil and IsValid(track.model) and (track.lerpVal or 1) < 1
 end

@@ -16,8 +16,15 @@ local UPPER_BODY_BONES = {
     "ValveBiped.Bip01_R_Finger31", "ValveBiped.Bip01_R_Finger32", "ValveBiped.Bip01_R_Finger2",
     "ValveBiped.Bip01_R_Finger21", "ValveBiped.Bip01_R_Finger22", "ValveBiped.Bip01_R_Finger1",
     "ValveBiped.Bip01_R_Finger11", "ValveBiped.Bip01_R_Finger12", "ValveBiped.Bip01_R_Finger0",
-    "ValveBiped.Bip01_R_Finger01"
+    "ValveBiped.Bip01_R_Finger01", "ValveBiped.Bip01_R_Finger02",
+    "ValveBiped.Bip01_L_Ulna", "ValveBiped.Bip01_R_Ulna", "ValveBiped.Bip01_L_Wrist",
+    "ValveBiped.Bip01_R_Wrist", "ValveBiped.Bip01_L_Bicep", "ValveBiped.Bip01_R_Bicep",
+    "ValveBiped.Bip01_L_Elbow", "ValveBiped.Bip01_R_Elbow", "ValveBiped.Bip01_L_Shoulder",
+    "ValveBiped.Bip01_R_Shoulder", "ValveBiped.Bip01_L_Trapezius", "ValveBiped.Bip01_R_Trapezius"
 }
+
+local ZERO_SCALE = Vector(0, 0, 0)
+local HORIZONTAL_MASK = Vector(1, 1, 0)
 
 if CLIENT then
     function GCAL.Legs:Update(ply)
@@ -44,7 +51,7 @@ if CLIENT then
         local finalPos = eyePos
             + (legAng:Forward() * forwardBoost)
             + Vector(0, 0, upwardBoost)
-            + ((eyeVec * Vector(1, 1, 0)):GetNormalized() * eyeVec.z * 16)
+            + ((eyeVec * HORIZONTAL_MASK):GetNormalized() * eyeVec.z * 16)
             + sway
 
         track.model:SetPos(finalPos)
@@ -98,7 +105,7 @@ function VMLegs:PlayAnim(name)
     for _, boneName in pairs(UPPER_BODY_BONES) do
         local bone = track.legModel:LookupBone(boneName)
         if bone ~= nil then
-            track.legModel:ManipulateBoneScale(bone, Vector(0, 0, 0))
+            track.legModel:ManipulateBoneScale(bone, ZERO_SCALE)
         end
     end
 

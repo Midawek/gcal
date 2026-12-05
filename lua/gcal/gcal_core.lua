@@ -718,14 +718,23 @@ local function ApplyAnimDataToTrack(track, data)
     track.camAngInt = data.cam_angint or DEFAULT_CAM_INTENSITY
 end
 
-local function RefreshActiveTrack(track, data)
+local function RefreshActiveTrack(track, trackID, data)
     if not IsValid(track.model) then return end
 
     local oldTpikSeqID = track.tpikSeqID
+    local oldBlockCode = track.blockCode
     ApplyAnimDataToTrack(track, data)
 
+    if CLIENT then
+        if oldBlockCode and not track.blockCode then
+            hook.Run("GCALCodeBlockStopped", trackID, track.name, track, track.blockCodeScope)
+        elseif track.blockCode and not oldBlockCode then
+            hook.Run("GCALCodeBlockStarted", trackID, track.name, track, track.blockCodeScope)
+        end
+    end
+
     if data.locktoply ~= nil then
-        track.lockZ = data.locktoply and EyePos().z or 0
+        track.lockZ = data.locktoply and LocalPlayer():EyePos().z or 0
     end
     if data.loop ~= nil then track.loop = data.loop end
     if data.holdtime ~= nil then
@@ -791,9 +800,9 @@ function GCAL:RegisterAnim(arg1, arg2, arg3)
     GCAL_Log("Registering animation:", name)
     self.Anims[name] = data
 
-    for _, track in pairs(self.ActiveTracks or {}) do
+    for trackID, track in pairs(self.ActiveTracks or {}) do
         if track.name == name then
-            RefreshActiveTrack(track, data)
+            RefreshActiveTrack(track, trackID, data)
         end
     end
     return true
@@ -960,6 +969,7 @@ function GCAL:StopAllTracks()
         self:StopTrack(trackID)
     end
     table.Empty(self.QueuedAnims)
+    if VManip then VManip.QueuedAnim = nil end
 end
 
 if CLIENT then
@@ -1013,7 +1023,7 @@ if CLIENT then
             segmentFinished = false,
             lastSegment = false,
             segmentCount = 0,
-            lockZ = anim.locktoply and EyePos().z or 0,
+            lockZ = anim.locktoply and LocalPlayer():EyePos().z or 0,
             soundsPlayed = {},
             legacyStarted = false,
             poseOnlyLegacy = false,
@@ -1289,7 +1299,7 @@ if CLIENT then
         local partialMatch
 
         for otherName, otherAnim in pairs(GCAL.Anims or {}) do
-            if otherName ~= name and otherAnim and otherAnim.model then
+            if otherName ~= name and otherAnim and otherAnim.model and otherAnim.group_name ~= "legs" then
                 local normalizedOther = GCAL_NormalizeLegacyCompatName(otherName)
                 if normalizedOther ~= "" then
                     if normalizedOther == target then
@@ -1300,7 +1310,7 @@ if CLIENT then
                         break
                     end
 
-                    if not partialMatch and (
+                    if (not partialMatch or otherName < partialMatch.name) and (
                             (#target >= 4 and string.find(normalizedOther, target, 1, true)) or
                             (#normalizedOther >= 4 and string.find(target, normalizedOther, 1, true))
                         ) then
@@ -1457,10 +1467,6 @@ if CLIENT then
     local function LegacyAnimAllowed(name, trackID, anim)
         if not anim.legacy then return true end
 
-        vmatrixpeakinfo = anim.lerp_peak or 0.5
-        VManip_modelname = anim.model
-        vmanipholdtime = anim.holdtime or 0
-
         local ply = LocalPlayer()
         if not IsValid(ply) or ply:InVehicle() or not ply:Alive() then return false end
         if ply:GetViewEntity() ~= ply and not GCAL.ActiveTracks[trackID] then return false end
@@ -1482,13 +1488,15 @@ if CLIENT then
         return true
     end
 
-    local function ParsePlayArgs(arg1, arg2)
+    local function ParsePlayArgs(arg1, arg2, arg3)
         if isstring(arg1) then return arg1, arg2 end
-        return arg2, nil
+        if arg1 == nil then return nil, nil end
+        return arg2, arg3
     end
 
-    function GCAL:Play(arg1, arg2)
-        local name, trackID = ParsePlayArgs(arg1, arg2)
+    function GCAL:Play(arg1, arg2, arg3)
+        local name, trackID = ParsePlayArgs(arg1, arg2, arg3)
+        if not isstring(name) then return false, "not_found" end
         GCAL_Log("Attempting to play:", name)
 
         if GCAL.IsAnimEnabled and not GCAL:IsAnimEnabled(name) then
@@ -1568,7 +1576,10 @@ if CLIENT then
     end
 
     function GCAL:StopTrack(trackID, keepQueue)
-        if not keepQueue and trackID ~= nil then GCAL.QueuedAnims[trackID] = nil end
+        if not keepQueue and trackID ~= nil then
+            GCAL.QueuedAnims[trackID] = nil
+            if trackID == "legacy_left_arm" and VManip then VManip.QueuedAnim = nil end
+        end
         local track = GCAL.ActiveTracks[trackID]
         if track then
             GCAL_Log("Stopping track:", trackID)
@@ -1703,6 +1714,9 @@ if CLIENT then
             VManip.LastSegment = track.lastSegment or false
             VManip.SegmentCount = track.segmentCount or 0
             VManip.Attachment = track.attachment
+            vmatrixpeakinfo = track.data.lerp_peak or 0.5
+            VManip_modelname = track.data.model
+            vmanipholdtime = track.data.holdtime or 0
         else
             VManip.VMGesture = nil
             VManip.VMCam = nil
@@ -1737,6 +1751,9 @@ if CLIENT then
             VManip.LastSegment = false
             VManip.SegmentCount = 0
             VManip.Attachment = nil
+            vmatrixpeakinfo = 0
+            VManip_modelname = ""
+            vmanipholdtime = 0
         end
     end
 
@@ -1805,6 +1822,13 @@ if CLIENT then
     end
 
     local function FinishTrack(track, trackID)
+        if trackID == "legacy_left_arm" then
+            if not track.legacyStarted then
+                track.legacyStarted = true
+                hook.Run("VManipPostPlayAnim", track.name)
+            end
+            hook.Run("VManipPreRemove", track.name)
+        end
         GCAL:StopTrack(trackID, true)
         if track.onFinishCallback and isfunction(track.onFinishCallback) then
             xpcall(track.onFinishCallback, ErrorNoHaltWithStack, trackID, track.name, track)
@@ -2087,12 +2111,23 @@ if CLIENT then
     end
 
     local OWN_VM_ENTITY_HOOK = "GCAL_Compat_StrategyVMEntity"
+    local foreignListenerCache, foreignListenerCheckedAt = false, 0
     local function HasForeignVMEntityListener()
-        if GAMEMODE and GAMEMODE.VManipVMEntity then return true end
+        local now = RealTime()
+        if now - foreignListenerCheckedAt < 1 then return foreignListenerCache end
+        foreignListenerCheckedAt = now
+        foreignListenerCache = false
+        if GAMEMODE and GAMEMODE.VManipVMEntity then
+            foreignListenerCache = true
+            return true
+        end
         local listeners = hook.GetTable and hook.GetTable().VManipVMEntity
         if not listeners then return false end
         for name in pairs(listeners) do
-            if name ~= OWN_VM_ENTITY_HOOK then return true end
+            if name ~= OWN_VM_ENTITY_HOOK then
+                foreignListenerCache = true
+                return true
+            end
         end
         return false
     end
@@ -2561,7 +2596,7 @@ if CLIENT then
 
         local driverOld, driverNew = drivenOld or rightHandOld, drivenNew or rightHandNew
         local rigid = false
-        if carried == 0 and driverOld then
+        if carried == 0 and driverOld and driverOld ~= driverNew then
             local delta = GunDelta(driverOld, driverNew)
             if delta then
                 for bone = 0, vm:GetBoneCount() - 1 do
@@ -2699,8 +2734,11 @@ if CLIENT then
 
         local ply = LocalPlayer()
         if IsValid(ply) and not ply:Alive() then
-            if GCAL.ActiveTracks["legacy_left_arm"] then GCAL:StopTrack("legacy_left_arm") end
-            if GCAL.ActiveTracks["legs"] then GCAL:StopTrack("legs") end
+            if GCAL.ActiveTracks["legacy_left_arm"] then
+                hook.Run("VManipPreRemove", GCAL.ActiveTracks["legacy_left_arm"].name)
+            end
+            GCAL:StopAllTracks()
+            return true
         end
 
         ProcessQueuedTracks()
@@ -2712,7 +2750,8 @@ if CLIENT then
             end
         end
 
-        if not GCAL.ActiveTracks["legacy_left_arm"] and VManip and VManip.QueuedAnim then
+        if not GCAL.ActiveTracks["legacy_left_arm"] and VManip and VManip.QueuedAnim
+            and VManip.PlayAnim == GCAL.VManipPlayAnim then
             if IsValid(ply) and (ply:GetViewEntity() ~= ply or ply:ShouldDrawLocalPlayer()) then
                 VManip.QueuedAnim = nil
             else
@@ -2973,13 +3012,13 @@ if CLIENT then
     hook.Remove("CalcViewModelView", "GCAL_ViewModelOffset")
 
     hook.Add("StartCommand", "GCAL_VManipPreventReload", function(ply, ucmd)
-        if VManip and VManip:IsActive() and not ply:ShouldDrawLocalPlayer() then
+        if GCAL:IsLegacyBlendActive() and not ply:ShouldDrawLocalPlayer() then
             ucmd:RemoveKey(IN_RELOAD)
         end
     end)
 
     hook.Add("TFA_PreReload", "GCAL_VManipPreventTFAReload", function()
-        if VManip and VManip:IsActive() then return "no" end
+        if GCAL:IsLegacyBlendActive() then return "no" end
     end)
 
     surface.CreateFont("GCAL_DebugTitle", { font = "Roboto", size = 18, weight = 700, antialias = true })
@@ -3059,8 +3098,8 @@ if CLIENT then
         local speed = (track.speed or 1) * GCAL.PlaybackSpeed:GetFloat()
         local cycle = track.cycle or 0
         HudRow("bar", math.Clamp(cycle, 0, 1), hudBarCycle, string.format("cycle %.3f  %s / %s  x%.2f",
-            cycle, FormatSeconds(cycle * duration / math.max(speed, 0.001)),
-            FormatSeconds(duration / math.max(speed, 0.001)), speed))
+            cycle, FormatSeconds(cycle / math.max(speed, 0.001)),
+            FormatSeconds(1 / math.max(speed, 0.001)), speed))
 
         local blend = 1 - (track.lerpVal or 1)
         local phase, phaseColor = TrackPhase(track, now)
