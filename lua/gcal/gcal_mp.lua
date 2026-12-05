@@ -24,6 +24,17 @@ if SERVER then
     end
 
     local MAX_ACTIVE_TRACKS = 8
+    local SLOT_LIFETIME = 120
+
+    local function PruneExpiredSlots(active, startedAt)
+        local now = CurTime()
+        for trackID, started in pairs(startedAt) do
+            if now - started > SLOT_LIFETIME then
+                active[trackID] = nil
+                startedAt[trackID] = nil
+            end
+        end
+    end
 
     local function Relay(ply, op, trackID, name, lastSegment, filter)
         net.Start(NET_NAME)
@@ -54,15 +65,22 @@ if SERVER then
         if #trackID == 0 or #trackID > MAX_STRING then return end
 
         local active = ply.GCAL_MPActive
+        local startedAt = ply.GCAL_MPStartedAt
         if not active then
             active = {}
             ply.GCAL_MPActive = active
         end
+        if not startedAt then
+            startedAt = {}
+            ply.GCAL_MPStartedAt = startedAt
+        end
+        PruneExpiredSlots(active, startedAt)
         local state = active[trackID]
 
         if op == OP_STOP then
             if not state then return end
             active[trackID] = nil
+            startedAt[trackID] = nil
             Relay(ply, op, trackID)
             return
         end
@@ -97,12 +115,14 @@ if SERVER then
         if not filter then
             if state then
                 active[trackID] = nil
+                startedAt[trackID] = nil
                 Relay(ply, OP_STOP, trackID)
             end
             return
         end
 
         active[trackID] = true
+        startedAt[trackID] = CurTime()
         Relay(ply, op, trackID, name, nil, filter)
     end)
 

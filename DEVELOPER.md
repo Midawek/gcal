@@ -100,7 +100,7 @@ GCAL:RegisterSecondHandAnim("myaddon_ping", {
 })
 ```
 
-`GCAL:RegisterAnim(name, data)` and the hand helpers return `true` on success and `false` when `name` isn't a string or `data` isn't a table. GCAL normalizes `data` in place (keep your own copy if you reuse the table). Re-registering a name that is currently playing updates the running track, which helps when hot-reloading.
+`GCAL:RegisterAnim(name, data)` and the hand helpers return `true` on success and `false` when `name` isn't a string or `data` isn't a table. GCAL normalizes `data` in place (keep your own copy if you reuse the table). Re-registering a name that is currently playing updates the running track, which helps when hot-reloading. If `thirdperson` or `cambone` changed, the track restarts from the beginning instead.
 
 ### Play from the client
 
@@ -135,7 +135,7 @@ end
 
 ```lua
 GCAL:Play("myaddon_ping", nil, ply)        -- recipients: a player, a table of players or a CRecipientFilter
-GCAL:Play(ply, "myaddon_ping", "left_arm") -- recipients first also works (server only)
+GCAL:Play(ply, "myaddon_ping", "left_arm") -- recipients first also works (on the client the first argument is ignored)
 GCAL:Play("myaddon_ping")                  -- no recipients: broadcast
 ```
 
@@ -385,7 +385,7 @@ GCAL:PlayHand("myaddon_hand_signal", "right") -- right_arm, both play at once
 - Use a custom track when an animation is logically independent of the normal hand slot, and share it between mutually exclusive animations of one subsystem.
 - Tracks are runtime slots, not event IDs. Don't create a new track every time you play something.
 - Two tracks writing the same bones (for example `left_arm` and `legacy_left_arm`) overlap; avoid it.
-- On death `legacy_left_arm` and `legs` stop automatically; other tracks keep running.
+- On death every track stops and every queue (including `VManip.QueuedAnim`) is cleared. Nothing plays until the player is alive again.
 
 ```lua
 GCAL:RegisterSecondHandAnim("myaddon_scanner_insert", {
@@ -409,14 +409,14 @@ If `myaddon_scanner_remove` starts while `myaddon_scanner_insert` is still playi
 
 | Function | Realm | Returns | Description |
 | :------- | :---- | :------ | :---------- |
-| `GCAL:StopTrack(trackID, keepQueue)` | client | | Removes the track and fires the stop hooks. Drops its queued animation unless `keepQueue` is true. |
-| `GCAL:StopAllTracks()` | client | | Stops every track and clears every queue. |
+| `GCAL:StopTrack(trackID, keepQueue)` | client | | Removes the track and fires the stop hooks. Drops its queued animation unless `keepQueue` is true (on `legacy_left_arm` this includes `VManip.QueuedAnim`). |
+| `GCAL:StopAllTracks()` | client | | Stops every track and clears every queue, including `VManip.QueuedAnim`. |
 | `GCAL:QueueAnim(name, trackID)` | client | bool | `false` if `name` isn't registered. |
 | `GCAL:QuitHolding(trackID, animToStop)` | client | bool | See [Holding](#holding). |
 | `GCAL:PlaySegment(trackID, sequence, lastSegment, sounds)` | client | bool | See [Segments](#segments). |
 | `GCAL:SetCycle(trackID, cycle)` | shared | bool | Jumps to `cycle`; `false` when the track isn't active. |
 
-The server versions of `StopTrack` / `StopAllTracks` take recipients instead ([10](#10-multiplayer-and-networking)).
+The server versions of `StopTrack` / `StopAllTracks` take recipients instead ([10](#10-multiplayer-and-networking)). In shared code, `GCAL:StopTrack(id, ply)` therefore means "keep the queue" on the client and "send to `ply`" on the server; guard it with `if SERVER`.
 
 ### Interrupting and queueing
 
@@ -599,6 +599,7 @@ Every getter is safe to call when the track isn't active, so you can poll from `
 | `GCAL:GetTPIKModel(trackID)` | shared | Separate TPIK source model (only exists in thirdperson when a TPIK `sequence` is set), or nil. |
 | `GCAL:GetAllGestureModels()` | shared | `{ [trackID] = model }` for every active track except `legs`. |
 | `GCAL:IsThirdPersonEnabled()` | client | Whether `gcal_thirdperson` is on. |
+| `GCAL:IsLegacyBlendActive()` | client | Whether `legacy_left_arm` is active and its blend is below 1 (the old `VManip:IsActive()` meaning). |
 | `GCAL:IsAnimEnabled(name)` / `GCAL:IsAnimSuppressed(name)` | client | Whether the player enabled / disabled the animation in the menu. |
 | `GCAL:IsAnimTPIKEnabled(name)` | client | Whether the player left TPIK on for the animation. |
 | `GCAL:GetAnimSoundOverride(name)` | client | Custom sound path set in the menu, or nil. |
@@ -701,9 +702,9 @@ All hooks run on the client. Return nothing unless the table says a return value
 | Hook | Arguments | When |
 | :--- | :-------- | :--- |
 | `VManipPrePlayAnim` | `name` | Every `GCAL:Play`, on any track. Return `false` to block. Strategy `prePlayAnim` callbacks run through it. |
-| `VManipPostPlayAnim` | `name` | `legacy_left_arm` only: the first frame the blend leaves the weapon pose. |
+| `VManipPostPlayAnim` | `name` | `legacy_left_arm` only: the first frame the blend leaves the weapon pose, or at the natural finish if it never did. |
 | `VManipPreActCheck` | `name, vm` | Legacy animations only, before the reload checks. Return `true` to skip them. Strategy `preActCheck` callbacks run through it. |
-| `VManipPreRemove` | `name` | `VManip:Remove()` while the legacy track is active (blend < 1). |
+| `VManipPreRemove` | `name` | Before `legacy_left_arm` is removed by `VManip:Remove()`, a natural finish or death. Not on replacement or `GCAL:StopTrack`. |
 | `VManipRemove` | none | After `legacy_left_arm` stops (after `GCALTrackStopped`). |
 | `VManipSegmentFinish` | `name, segment, lastSegment, segmentCount` | Any track, together with `GCALSegmentFinish`. |
 | `VManipPreHoldQuit` | `name, animToStop` | `VManip:QuitHolding` only. Return `false` to block. |
@@ -1075,7 +1076,7 @@ Only the thirdperson pose and the prop clone are replicated: no firstperson, cam
 | Track ID and animation name length | 1 to 96 characters |
 | Sync messages per sender (server) | bursts of 20, refilling 10 per second |
 | Track starts per sender (server) | bursts of 4, refilling 1 per second |
-| Tracks the server remembers per sender | 8 (the list resets past that) |
+| Tracks the server remembers per sender | 8 (further new track IDs are rejected; a slot frees on stop or after 120 s) |
 
 ---
 
@@ -1090,8 +1091,8 @@ If your addon uses VManip it keeps working without changes. When you're ready, p
 - `lua/vmanip/anims/*.lua` from every addon is sent to clients with `AddCSLuaFile` and included on the client only, like VManip did. The folder is scanned again 0.1 s after `InitPostEntity`; `addon_name` defaults to the file name.
 - Registrations made before GCAL loads are held by `aaa_gcal_shim.lua` and imported once it does.
 - `VManip:PlayAnim(name)` plays on `legacy_left_arm`. Like VManip, a legacy animation refuses to start while its track is busy, in a vehicle, when dead, when the view entity isn't the player, without a weapon, with the `duel` hold type, during a TFA reload (`GetStatus() == 5`) or during a viewmodel reload (`ACT_VM_RELOAD` with cycle between 0 and 0.99). `VManipPreActCheck` can skip the two reload checks.
-- `VManip:QueueAnim` has its own queue slot (`VManip.QueuedAnim`), played when `legacy_left_arm` is free. It's dropped in thirdperson or when it can't play at all (missing model or sequence), and kept while start checks block it. `VManip:PlayAnim` returns the same reason as `GCAL:Play` as its second value.
-- The VManip globals (`VManip.VMGesture`, `VMCam`, `Cam_Ang`, `Cam_AngInt`, `CurGesture`, `CurGestureData`, `VMatrixlerp`, `Cycle`, `Attachment`, `HoldQuit`, `Segmented`, ...) and the old `vmatrixpeakinfo`, `VManip_modelname`, `vmanipholdtime` globals are synced from that track every frame. `VManip()` is callable and `Entity:VManip(matrix)` exists, for MW Base.
+- `VManip:QueueAnim` has its own queue slot (`VManip.QueuedAnim`), played when `legacy_left_arm` is free. It's dropped in thirdperson, on death, by an explicit stop, or when it can't play at all (missing model or sequence), and kept while start checks block it. GCAL leaves it alone when the real VManip has replaced the `VManip` global. `VManip:PlayAnim` returns the same reason as `GCAL:Play` as its second value.
+- The VManip globals (`VManip.VMGesture`, `VMCam`, `Cam_Ang`, `Cam_AngInt`, `CurGesture`, `CurGestureData`, `VMatrixlerp`, `Cycle`, `Attachment`, `HoldQuit`, `Segmented`, ...) and the old `vmatrixpeakinfo`, `VManip_modelname`, `vmanipholdtime` globals are synced from that track every frame and reset when it stops. `VManip()` is callable and `Entity:VManip(matrix)` exists, for MW Base.
 - Legacy flip handling targets the arm from the weapon's `ViewModelFlipDefault`, and `ViewModelFlipDefault ~= ViewModelFlip` mirrors the source model. Native tracks keep their registered hand and aren't remapped. Chen's patch behaviour for flipped viewmodels, player legs and TFA/ArcCW/MW Base is built into the compat layer and the strategies.
 - `VMLegs:RegisterAnim(name, data)` registers `"legs_" .. name` on the `legs` track. It copies only `model`, `speed`, `forwardboost` (0), `upwardboost` (0) and `addon_name` / `addon`, and forces `sequence = name`, `thirdperson = false` and `cambone = false`.
 - `VMLegs:PlayAnim(name)` plays that animation and builds the player-legs model (your player model bonemerged to the animation, upper body hidden). It refuses while a legs animation is active or in thirdperson. `GCAL:Play("legs_" .. name, "legs")` is not equivalent: it plays the animation model without player legs. Keep using `VMLegs:PlayAnim` for legs.
@@ -1104,7 +1105,7 @@ If your addon uses VManip it keeps working without changes. When you're ready, p
 | :-------------- | :---------- |
 | `VManip:RegisterAnim(name, data)` | `GCAL:RegisterSecondHandAnim(name, data)` with an explicit `sequence` |
 | `VManip:PlayAnim(name)` | `GCAL:Play(name)` |
-| `VManip:IsActive()` (blend < 1) | `GCAL:IsTrackActive(t) and GCAL:GetLerp(t) < 1` |
+| `VManip:IsActive()` | `GCAL:IsTrackActive(t)` (for the blend < 1 check, `GCAL:IsTrackActive(t) and GCAL:GetLerp(t) < 1`) |
 | `VManip:IsValid()` | `GCAL:IsTrackActive(t)` |
 | `VManip:Remove()`, `VManip:Reset()` (`.` or `:` both work) | `GCAL:StopTrack(t)` (also drops the queued animation) |
 | `VMLegs:Remove()`, `VMLegs:Reset()` | `GCAL:StopTrack("legs")` |

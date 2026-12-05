@@ -719,7 +719,10 @@ local function ApplyAnimDataToTrack(track, data)
 end
 
 local function RefreshActiveTrack(track, trackID, data)
-    if not IsValid(track.model) then return end
+    if not IsValid(track.model) then return false end
+    if track.data and (track.data.thirdperson ~= data.thirdperson or track.data.cambone ~= data.cambone) then
+        return true
+    end
 
     local oldTpikSeqID = track.tpikSeqID
     local oldBlockCode = track.blockCode
@@ -766,6 +769,7 @@ local function RefreshActiveTrack(track, trackID, data)
     track.thirdpersonSolveFrame = nil
     track.thirdpersonModelReadyFrame = nil
     track.tpikRateModel, track.thirdpersonRateModel = nil, nil
+    return false
 end
 
 function GCAL:RegisterAnim(arg1, arg2, arg3)
@@ -800,9 +804,17 @@ function GCAL:RegisterAnim(arg1, arg2, arg3)
     GCAL_Log("Registering animation:", name)
     self.Anims[name] = data
 
+    local restart
     for trackID, track in pairs(self.ActiveTracks or {}) do
-        if track.name == name then
-            RefreshActiveTrack(track, trackID, data)
+        if track.name == name and RefreshActiveTrack(track, trackID, data) then
+            restart = restart or {}
+            restart[#restart + 1] = trackID
+        end
+    end
+    if restart then
+        for _, trackID in ipairs(restart) do
+            self:StopTrack(trackID, true)
+            self:Play(name, trackID)
         end
     end
     return true

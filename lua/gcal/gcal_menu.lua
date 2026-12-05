@@ -1700,7 +1700,7 @@ end
 local function AddSettingToggle(parent, key, text, isOn, onToggle, tooltip)
     local btn = MakeToggle(parent, "set:" .. key, text, isOn(), function()
         onToggle(not isOn())
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshActions)
     end)
     btn:Dock(TOP)
     btn:DockMargin(0, 0, 0, ROW_GAP)
@@ -1798,7 +1798,7 @@ local function BuildActions(panel)
     local pitchButton = AddActionButton(playground, "Sound pitch", colAccent, function()
         local nextIndex = NextPresetIndex(pitchPresets, SoundPitch(), "value")
         RunConsoleCommand("gcal_sound_pitch", tostring(pitchPresets[nextIndex].value))
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshActions)
     end, "Cycle animation sound pitch between deep, normal, and squeaky.")
     pitchButton.GCALValue = CurrentPitchLabel()
     pitchButton.GCALValueColor = colAccent
@@ -1807,7 +1807,7 @@ local function BuildActions(panel)
         RunConsoleCommand("gcal_playback_speed", "1")
         RunConsoleCommand("gcal_mute_sounds", "0")
         RunConsoleCommand("gcal_sound_pitch", "100")
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshActions)
     end, "Restore normal playback speed and sound settings.")
 
     local adjust = MakeSection(actions, "ADJUST", "adjust")
@@ -1828,7 +1828,7 @@ local function BuildActions(panel)
 
     AddActionButton(adjust, "Reset global adjustments", colMuted, function()
         ResetGlobalAdjustments()
-        timer.Simple(0, GCAL.Menu.Refresh)
+        timer.Simple(0, GCAL.Menu.RefreshActions)
     end)
 
     local tracks = MakeSection(actions, "TRACKS", "tracks", function()
@@ -1950,6 +1950,13 @@ function GCAL.Menu.RefreshLists()
     local panel = GCAL.Menu.Panel
     if not IsValid(panel) or not IsValid(panel.ToggleScroll) or not IsValid(panel.AnimsScroll) then return end
     BuildLists(panel)
+end
+
+function GCAL.Menu.RefreshActions()
+    local panel = GCAL.Menu.Panel
+    if not IsValid(panel) or not IsValid(panel.ActionsScroll) then return end
+    panel.ActionsScroll:Clear()
+    BuildActions(panel)
 end
 
 function GCAL.Menu.Refresh()
