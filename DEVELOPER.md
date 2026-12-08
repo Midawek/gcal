@@ -2,7 +2,7 @@
 
 ### Developer Documentation :3
 
-GCAL (short for Garry's Mod Compliant Armature Layer) is a offhand (left hand , right hand, and two hands) animation library on top of any supported sweps. It's a drop-in replacement for VManip with full backwards compatibility. Full feature set is available on the workshop description
+GCAL (short for Garry's Mod Compliant Armature Layer) is an offhand animation library (left hand, right hand and both hands) that works on top of any supported SWEP. It's a drop-in replacement for VManip with full backwards compatibility. The full feature set is listed in the Workshop description.
 
 ## Contents
 
@@ -29,36 +29,45 @@ GCAL (short for Garry's Mod Compliant Armature Layer) is a offhand (left hand , 
 
 ## 1. Overview
 
-An addon registers animation data once, then asks GCAL to play it on a named **track**. For every playing track GCAL owns a hidden clientside model, advances its cycle once per rendered frame, reads the animated bones from it and writes them onto the viewmodel, the hands entity, or (in thirdperson) the player model.
+An addon registers an **animation** once, then asks GCAL to play it on a named **track**. For every playing track GCAL owns a hidden **gesture model**, advances its cycle once per frame, reads the animated bones from it and writes them onto the viewmodel, the hands entity, or (in thirdperson) the player model.
 
-| Piece | What it is |
-| :---- | :--------- |
-| `GCAL.Anims[name]` | Registry of normalized data from `GCAL:RegisterAnim`. Shared with `VManip.Anims` and `VMLegs.Anims`. |
-| `GCAL.ActiveTracks[trackID]` | Runtime state of each playing track ([track table](#the-track-table)). Client only. |
-| `GCAL.QueuedAnims[trackID]` | One queued animation name per track. |
-| `GCAL.TPIKOptions[name]` | Thirdperson-only settings from `GCAL:RegisterTPIKOptions`. |
-| Source model | Hidden `ClientsideModel` of the registered `model`. GCAL reads the animated bones from it and draws it in firstperson (so props authored into it are visible). |
-| Target entity | The entity GCAL writes bones to: the viewmodel if it has any target bone, otherwise the player's hands entity. Weapon-base strategies can override this. |
-| Track ID | A runtime slot (any string). Different tracks play at the same time; starting an animation on a busy track replaces the old one (unless it can't be interrupted, see [4](#4-playback-and-tracks)). |
+### Terms
+
+The rest of this document uses these words with exactly these meanings.
+
+| Term | Meaning |
+| :--- | :------ |
+| Animation | A registered name plus its data, from `GCAL:RegisterAnim`. Stored normalized in `GCAL.Anims[name]`, which is the same table as `VManip.Anims` and `VMLegs.Anims`. |
+| Native animation | An animation registered through `GCAL:Register*`. The debug HUD labels it `[gcal]`. |
+| Legacy animation | An animation registered through the VManip shim (`legacy = true`). The debug HUD labels it `[legacy]`. See [Native vs legacy](#native-vs-legacy-animations). |
+| Track | A runtime slot, named by any string (the track ID). Tracks play at the same time; starting an animation on a busy track replaces the old one, unless it can't be interrupted ([Interrupting and queueing](#interrupting-and-queueing)). Runtime state lives in `GCAL.ActiveTracks[trackID]` ([track table](#the-track-table)), client only. |
+| Queued animation | At most one animation name per track, waiting in `GCAL.QueuedAnims[trackID]` for the track to be free. |
+| Gesture model | The hidden `ClientsideModel` of the registered `model`. GCAL reads the animated bones from it and draws it in firstperson, so props authored into it are visible. `GCAL:GetGestureModel(trackID)` returns it. |
+| Camera model | A second hidden copy of the model, used only to read the cambone attachment ([8](#8-camera-bone-cambone)). |
+| TPIK model | A separate gesture model playing the thirdperson `sequence` from `GCAL:RegisterTPIKOptions`. Without one, thirdperson reads the gesture model; whichever of the two it reads is called the "animated model" in [7](#7-thirdperson-tpik). |
+| Prop clone | A visible copy of the registered model drawn on the player's hand in thirdperson ([Prop clone](#prop-clone)). |
+| Target entity | The entity GCAL writes arm bones to: the viewmodel if it has any target bone, otherwise the player's hands entity. Weapon-base strategies can override this ([9](#9-weapon-base-strategies)). |
+| Blend (`lerpVal`) | How far a track is from the weapon pose: **1 = weapon pose** (the animation has no effect), **0 = full animation**. It's the same convention as VManip's `VMatrixlerp`. "Blending in" moves it toward 0, "blending out" back toward 1. `GCAL:GetLerp(trackID)` returns it. |
+| TPIK options | Thirdperson-only settings from `GCAL:RegisterTPIKOptions`, stored in `GCAL.TPIKOptions[name]`. |
 
 ### Lifecycle
 
 1. Your addon calls `GCAL:RegisterAnim(name, data)` during clientside initialization.
-2. Your addon calls `GCAL:Play(name, trackID)` when gameplay wants the gesture.
-3. GCAL creates the source model (plus a camera model and, in thirdperson, TPIK copies), resolves the sequence and stores the track in `GCAL.ActiveTracks`.
+2. Your addon calls `GCAL:Play(name, trackID)` when gameplay wants the animation.
+3. GCAL creates the gesture model (plus, when enabled, a camera model, a prop clone and a TPIK model), resolves the sequence and stores the track in `GCAL.ActiveTracks`.
 4. Once per frame a shared updater (driven from `Think` and the render hooks, guarded by `FrameNumber()`) starts queued animations and advances every track: cycle, blend, sounds, hold and segment state. The render hooks only draw the result, so drawing both firstperson and thirdperson can't speed an animation up or skip short clips.
-5. In the viewmodel pass (`PreDrawPlayerHands` / `PostDrawViewModel`) GCAL places the source model, draws it, and blends its bone matrices into the target's.
+5. In the viewmodel pass (`PreDrawPlayerHands` / `PostDrawViewModel`) GCAL places the gesture model, draws it, and blends its bone matrices into the target entity's.
 6. When the animation finishes, is stopped, or is replaced, GCAL removes its models and fires the stop hooks.
 
 ### Firstperson vs thirdperson
 
-Firstperson is a direct bone copy/blend from the source model onto the viewmodel or hands. It is the primary, most stable path.
+Firstperson is a direct bone copy and blend from the gesture model onto the target entity. It is the primary, most stable path.
 
-Thirdperson reuses the same track timing; it does not run a second copy of the animation. By default GCAL's TPIK solves each arm with a two-bone IK chain that uses the player model's own bone lengths: the animated hand becomes a target (anchored at the shoulders, clamped to a box around `Spine4`, smoothed), the elbow bends the way the animation's elbow does, and twist and finger poses are copied from the animation. `ik = false` or `gcal_tpik_ik 0` switch to a direct per-bone copy. A clone of the registered model renders addon props on the player's hand. Player models and weapon bases differ, so thirdperson often needs its own tuning: keep regular data in `RegisterAnim`, and put thirdperson-only tuning in `GCAL:RegisterTPIKOptions` ([7](#7-thirdperson-tpik)).
+Thirdperson reuses the same track timing; it does not run a second copy of the animation. By default GCAL's TPIK solves each arm with a two-bone IK chain that uses the player model's own bone lengths: the animated hand becomes a target, the elbow bends the way the animation's elbow does, and twist and finger poses are copied from the animation. A prop clone renders addon props on the player's hand. Player models and weapon bases differ, so thirdperson often needs its own tuning: keep regular data in `RegisterAnim`, and put thirdperson-only tuning in `GCAL:RegisterTPIKOptions`. Details in [7](#7-thirdperson-tpik).
 
-### Native GCAL vs VManip compatibility
+### Native vs legacy animations
 
-Native addons use `GCAL:RegisterAnim`, `GCAL:Play`, track IDs and GCAL hooks. The `VManip`/`VMLegs` shim keeps old addons working: their animations are registered with `legacy = true` and play on the `legacy_left_arm` track, with tolerant sequence lookup, VManip flip handling, VManip's start checks and the VManip globals synced every frame. Legacy animations get no TPIK, `gun_mode` or `blend_weight`, to encourage porting. New code should not depend on `VManip.*` globals such as `VManip.VMGesture` or `VManip.Cycle`. Section [11](#11-migrating-from-vmanip-and-vmlegs) covers porting.
+Native addons use `GCAL:RegisterAnim`, `GCAL:Play`, track IDs and GCAL hooks. The `VManip` / `VMLegs` shim keeps old addons working. VManip registrations become legacy animations on the `legacy_left_arm` track, with tolerant sequence lookup, VManip flip handling, VManip's start checks and the VManip globals synced every frame. VMLegs registrations play on the `legs` track and aren't legacy animations ([What the shim does](#what-the-shim-does)). Legacy animations get no TPIK, `gun_mode`, `blend_weight` or easing, to encourage porting. New code should not depend on `VManip.*` globals such as `VManip.VMGesture` or `VManip.Cycle`. Section [11](#11-migrating-from-vmanip-and-vmlegs) covers porting.
 
 ---
 
@@ -100,7 +109,15 @@ GCAL:RegisterSecondHandAnim("myaddon_ping", {
 })
 ```
 
-`GCAL:RegisterAnim(name, data)` and the hand helpers return `true` on success and `false` when `name` isn't a string or `data` isn't a table. GCAL normalizes `data` in place (keep your own copy if you reuse the table). Re-registering a name that is currently playing updates the running track, which helps when hot-reloading. If `thirdperson` or `cambone` changed, the track restarts from the beginning instead.
+`GCAL:RegisterAnim(name, data)` and the hand helpers return `true` on success and `false` when `name` isn't a string or `data` isn't a table. Like VManip, `RegisterAnim` also accepts an extra leading argument: when the first argument isn't a string, the next two are used as `name, data`. GCAL normalizes `data` in place (keep your own copy if you reuse the table); renamed and removed fields are handled as described in [15](#15-deprecated-and-removed-fields).
+
+Re-registering a name that is currently playing re-applies the new data to the running track, which helps when hot-reloading. It doesn't change everything:
+
+- `model` and `sequence` aren't resolved again, and skin and bodygroups aren't re-applied to models that already exist.
+- A blend-out that is already scheduled keeps its time; a new `lerp_peak` only applies from the next re-arm ([Blending and easing](#field-reference)).
+- `holdtime` only applies if the track had none.
+
+If `thirdperson` or `cambone` changed, the track restarts from the beginning instead: `GCALTrackStopped`, `on_start` and `GCALTrackStarted` fire again, `on_finish` and `on_interrupt` don't, and its queued animation is kept. The restart is a full `GCAL:Play`, so it can fail (for example `"blocked"` mid-reload, or disabled in the menu) and leave the track stopped. The change is detected by comparing the running track's data with the new table, so re-registering the same table after editing it in place never restarts.
 
 ### Play from the client
 
@@ -113,15 +130,15 @@ GCAL:PlaySecondHand("myaddon_ping")       -- always on left_arm unless you pass 
 | `GCAL:Play` returns | When |
 | :------------------ | :--- |
 | `true` | The animation started. |
-| `true` | It was queued because the track holds a `can_interrupt = false` animation. |
+| `true` | It was queued because the track holds a `can_interrupt = false` animation ([Interrupting and queueing](#interrupting-and-queueing)). |
 | `true` | The player disabled it in the GCAL menu (nothing plays, `GCALAnimSuppressed` fires). |
-| `false, "not_found"` | Not registered. |
+| `false, "not_found"` | Not registered, or `name` isn't a string. |
 | `false, "no_model"` | No `model`, or the model failed to load. |
 | `false, "no_sequence"` | The sequence can't be found on the model. |
-| `false, "blocked"` | Legacy start checks, `VManipPrePlayAnim` returned `false`, or a weapon-base strategy's `prePlayAnim`. Worth retrying later. |
+| `false, "blocked"` | A legacy animation failed VManip's [start checks](#what-the-shim-does) (a busy track is one of them, so legacy animations never queue here), `VManipPrePlayAnim` returned `false`, or a weapon-base strategy's `prePlayAnim` did. Worth retrying later. |
 | `false, "replaced"` | Something else claimed the track while the old animation was being replaced (see [Callbacks](#callbacks)). |
 
-Any other Lua error during setup is re-raised after GCAL cleans up the half-built track.
+The checks run in this order: menu, registry, `model` field, legacy start checks, `VManipPrePlayAnim`, the queue, then loading the model and resolving the sequence. So on a track busy with a `can_interrupt = false` animation, an animation whose model fails to load is still queued and returns `true`; the failure only shows when the queue plays it. If resolving the sequence or setting up thirdperson raises any other Lua error, GCAL removes the half-built models and re-raises it (without its original stack trace); errors elsewhere in setup aren't caught. On the server `GCAL:Play` returns something else, see [Play from the server](#play-from-the-server).
 
 To avoid restarting a long gesture, check the track first. For actions that should replace themselves, just call `GCAL:Play` again on the same track.
 
@@ -139,7 +156,7 @@ GCAL:Play(ply, "myaddon_ping", "left_arm") -- recipients first also works (on th
 GCAL:Play("myaddon_ping")                  -- no recipients: broadcast
 ```
 
-The animation must be registered on the clients. See [10](#10-multiplayer-and-networking) for stopping tracks from the server and for a SWEP example.
+The server only sends a net message: it returns `true` for any name without checking the registry (`false` without a name), so the animation must be registered on the clients. See [10](#10-multiplayer-and-networking) for stopping tracks from the server and for a SWEP example.
 
 ### Recommended naming
 
@@ -174,7 +191,7 @@ Each helper overwrites `data.hand` and calls `GCAL:RegisterAnim`. All of them ar
 | Right | `right`, `right_arm`, `r` | `GCAL.GROUPS.RIGHT_ARM` | `right_arm` |
 | Both | `both`, `both_hands`, `bothhands`, `both_arms`, `dual` | `GCAL.GROUPS.BOTH_ARMS` | `both_arms` |
 
-Matching is case-insensitive. The `GCAL.GROUPS` lists hold the ValveBiped upper arm, forearm, hand, wrist, ulna and finger bones for each side (`BOTH_ARMS` is left followed by right).
+Matching is case-insensitive. The `GCAL.GROUPS` lists hold the ValveBiped upper arm, forearm, hand, wrist, ulna and finger bones for each side (`BOTH_ARMS` is left followed by right). They are handed out by reference, not copied: an animation registered with a hand alias stores the shared `GCAL.GROUPS` list as its `bones`, so editing `anim.bones` or the result of `GetHandBones` in place changes that group for every animation. Pass your own table instead.
 
 | Function | Realm | Returns |
 | :------- | :---- | :------ |
@@ -192,7 +209,7 @@ GCAL:RegisterRightHandAnim("myaddon_scanner_ping_right", {
 })
 ```
 
-Bones are paired by index: `source_bones[k]` drives `bones[k]`. In firstperson a source bone named `ValveBiped.Bip01_L_Ulna` is read from the source model's `L_Forearm` (`R_Ulna` is read as-is).
+Bones are paired by index: `source_bones[k]` drives `bones[k]`. In firstperson a source bone named `ValveBiped.Bip01_L_Ulna` is read from the gesture model's `L_Forearm` (`R_Ulna` is read as-is).
 
 Custom bone lists work the same way:
 
@@ -212,9 +229,9 @@ GCAL:RegisterRightHandAnim("myaddon_trigger_finger", {
 | :---- | :--- | :------ | :---------- |
 | `model` | string | **required** | Model containing the sequence, relative to `models/`. A leading `models/` (lowercase) is stripped. |
 | `sequence` | string | animation name | Sequence to play. GCAL looks up the animation name first, then `sequence`, then a case-insensitive match of either, so a model sequence named like the animation wins. |
-| `model_scale` | number | 1 | Scale of the source animation model (mirrored under legacy flip). The thirdperson prop clone uses it too. |
-| `model_skin` | number | | Skin of the source model. |
-| `model_bodygroups` | table | | `{ [bodygroupID] = value, ... }` for the source model. |
+| `model_scale` | number | 1 | Scale of the gesture model (negative, so mirrored, under legacy flip). The TPIK model and prop clone use it too. |
+| `model_skin` | number | | Skin of the gesture model, copied to the prop clone. |
+| `model_bodygroups` | table | | `{ [bodygroupID] = value, ... }` for the gesture model, copied to the prop clone. |
 
 **Timing**
 
@@ -222,26 +239,26 @@ GCAL:RegisterRightHandAnim("myaddon_trigger_finger", {
 | :---- | :--- | :------ | :---------- |
 | `speed` | number | 1 | Cycles per second. Like VManip, GCAL advances the cycle by `FrameTime() * speed * gcal_playback_speed`, so at `speed = 1` the whole sequence takes one second whatever its authored length. Use `speed = 1 / authoredSeconds` to play at the authored rate. |
 | `startcycle` | number | 0 | Cycle to start at (0 to 1). |
-| `loop` | bool | false | Wraps the cycle and never blends out. `GCAL:QuitHolding(trackID)` ends the loop (it then blends out and stops at the end of the cycle); `GCAL:StopTrack` cuts it. |
-| `holdtime` | number | | Seconds after start at which the cycle freezes until `GCAL:QuitHolding`. The blend stays where it is while held. |
+| `loop` | bool | false | Wraps the cycle and never blends out. `GCAL:QuitHolding(trackID)` ends the loop on the next update: the cycle stops wrapping, and the track stops once the cycle has reached 1 **and** the blend-out has finished. The blend-out is still timed from the last wrap (`lerp_peak` after it), so it may already be due at the release, or the cycle may run past 1 while it finishes. `GCAL:StopTrack` cuts the loop at once. |
+| `holdtime` | number | | Seconds after start at which the cycle freezes until `GCAL:QuitHolding` ([Holding](#holding)). The blend stays where it is while held. |
 | `preventquit` | bool | false | `GCAL:QuitHolding(trackID)` without an animation name won't release this hold or loop. `QuitHolding(trackID, name)` still does. |
 | `segmented` | bool | false | Segment mode, see [Segments](#segments). |
 | `duration` | number | | Only read by the legacy pose-only fallback (a `legacy` model reporting zero sequences), where it sets the reported duration (falling back to `holdtime`, `lerp_peak`, then 1). Normal animations report the sequence duration. |
 
 **Blending and easing**
 
-`lerpVal` is the blend: 1 = weapon pose, 0 = full animation. A track blends in until `lerp_peak`, then blends back out. A non-looping, non-segmented track ends the moment its cycle reaches 1, so keep `lerp_peak` plus the blend-out shorter than the clip or the arm snaps back.
+A track [blends](#terms) in until `lerp_peak`, then blends back out. A non-looping, non-segmented track ends the moment its cycle reaches 1, so keep `lerp_peak` plus the blend-out shorter than the clip or the arm snaps back.
 
 | Field | Type | Default | Description |
 | :---- | :--- | :------ | :---------- |
 | `lerp_peak` | number | 0.5 | Seconds after start at which the blend-out begins. Compared against `CurTime()`; not scaled by `speed` or `gcal_playback_speed`. Re-armed on every loop, when the last segment starts, and after a hold release (`lerp_peak - holdtime` from the release). |
 | `lerp_speed_in` / `lerp_speed_out` | number | 1 | Blend rate. A full blend takes `1 / (7 * lerp_speed)` seconds (about 0.14 s at 1). |
-| `ease_in_time` / `ease_out_time` | number | | Blend durations in seconds (> 0). Override `lerp_speed_in` / `lerp_speed_out`. |
+| `ease_in_time` / `ease_out_time` | number | | Blend durations in seconds. Override `lerp_speed_in` / `lerp_speed_out`; 0 or less is ignored. |
 | `easing_in` / `easing_out` | string | `"Legacy"` | Easing used while blending in / out. Ignored on the `legacy_left_arm` track. |
 | `lerp_curve` | number | 1 | Exponent of the `Legacy` easing (`t ^ lerp_curve`). Applies to whichever side is still `Legacy`. |
 | `blend_weight` | number | 1 | Caps how strongly the animation overrides the pose (0 to 1), in firstperson, `gun_mode` and TPIK. Ignored on the `legacy_left_arm` track. |
 
-Easing names: `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutElastic` (overshoots, good for snappy or bouncy moves) and `Legacy` (VManip's power curve). The functions live in `GCAL.Lerp` (shared) with the signature `fn(t, b, c, d)`; `GCAL.Lerp.Get(name)` returns one, falling back to `OutQuad` for unknown names. GCAL calls them as `fn(lerpVal, 0, 1, 1)`.
+Easing names: `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutElastic` (overshoots, good for snappy or bouncy moves) and `Legacy` (VManip's power curve). The functions live in `GCAL.Lerp` (shared) with the signature `fn(t, b, c, d)` (start value, change, duration); `GCAL.Lerp.Get(name)` returns one. Names are case-sensitive, and an unknown or misspelled name silently becomes `OutQuad`. GCAL calls them as `fn(lerpVal, 0, 1, 1)`, except `Legacy(t, a, b, power)`, whose 4th argument is the exponent and which GCAL calls as `Legacy(lerpVal, 0, 1, lerp_curve)`.
 
 ```lua
 GCAL:RegisterSecondHandAnim("myaddon_snap_wave", {
@@ -261,7 +278,7 @@ GCAL:RegisterSecondHandAnim("myaddon_snap_wave", {
 | :---- | :--- | :------ | :---------- |
 | `hand` | string | `"left"` | Target hand, see the alias table. Aliases: `arm`, `bone_group`. Unknown values mean left. |
 | `bones` | table/string | from `hand` | Target bone names, or a hand alias such as `"right"`. |
-| `source_hand` | string | | Hand to read in the source model. Alias: `source_arm`. |
+| `source_hand` | string | | Hand to read in the gesture model. Alias: `source_arm`. |
 | `source_bones` | table/string | `bones` | Source bone names or a hand alias, paired by index with `bones`. |
 | `group_name` | string | from `hand` | Default track. `track` and `track_id` are aliases and take precedence, in the order `track`, `track_id`, `group_name`. |
 | `addon_name` | string | see text | Group label in the menu's animation and toggle lists. Aliases: `addon`, `source_addon`. Defaults to the file name for registrations made while GCAL imports a `vmanip/anims` file, `"Legacy VManip"` for other `VManip:RegisterAnim` calls, `"Legacy VMLegs"` for other `VMLegs:RegisterAnim` calls, otherwise `"GCAL"`. |
@@ -270,8 +287,8 @@ GCAL:RegisterSecondHandAnim("myaddon_snap_wave", {
 
 | Field | Type | Default | Description |
 | :---- | :--- | :------ | :---------- |
-| `sounds` | table | | `{ [path] = seconds }` after track start; replayed each loop. Played on the local player (`CHAN_AUTO`) at `gcal_sound_pitch`. A custom sound set in the menu replaces every path, and plays once at start if `sounds` is empty. Muted by `gcal_mute_sounds`; sounds that come due while muted are skipped, not played on unmute. |
-| `sound_volume` | number | 1 | Volume, 0 to 1. Values above 1 warn and are used as `sound_level`. |
+| `sounds` | table | | `{ [path] = seconds }` after track start; replayed each loop. Played on the local player (`CHAN_AUTO`) at `gcal_sound_pitch`. A custom sound set in the menu replaces every path; if `sounds` is empty it plays at start (and again on every loop). Muted by `gcal_mute_sounds`; sounds that come due while muted are skipped, not played on unmute. |
+| `sound_volume` | number | 1 | Volume, 0 to 1. A value above 1 warns, becomes `sound_level` if that isn't set, and the volume is 1. |
 | `sound_level` | number | 75 | Sound level (attenuation). |
 | `sound_flags` | number | 0 | `SND_*` flags. |
 
@@ -302,8 +319,8 @@ Sound times are real seconds after start (`CurTime()`), not cycle positions, so 
 
 | Field | Type | Default | Description |
 | :---- | :--- | :------ | :---------- |
-| `gun_mode` | string/bool | off | `"follow"` (also `true`, `"hand"`, `"1"`): weapon bones parented to the animated arm bones are carried with them, so the gun stays in the grip. If nothing is carried and the animation drives `ValveBiped.Bip01_R_Hand`, every non-arm viewmodel bone moves rigidly with the right hand instead. `"animated"` (also `"anim"`, `"animation"`, `"2"`): copies the gun bone(s) from the source model and carries the rest of the gun with them. Any other value is off. Firstperson only; ignored for `legacy` animations, on the `legacy_left_arm` track and during a TFA reload. |
-| `gun_bones` | string/table | auto | For `"animated"`: a bone name, a list, or a map `{ ["source model bone"] = "viewmodel bone" }`. When omitted GCAL uses the first of `ValveBiped.weapon_bone`, `weapon_bone`, `Weapon`, `weapon`, `tag_weapon`, `j_gun`, `v_weapon` found in both models; with no match it behaves like `"follow"`. |
+| `gun_mode` | string/bool | off | `"follow"` (also `true`, `"hand"`, `"1"`): weapon bones parented to the animated arm bones are carried with them, so the gun stays in the grip. If nothing is carried and the animation drives `ValveBiped.Bip01_R_Hand`, every non-arm viewmodel bone moves rigidly with the right hand instead. `"animated"` (also `"anim"`, `"animation"`, `"2"`): copies the gun bone(s) from the gesture model and carries the rest of the gun with them. Any other value is off. Firstperson only; ignored for legacy animations, on the `legacy_left_arm` track and while the weapon [reports a reload](#reload-handling). |
+| `gun_bones` | string/table | auto | For `"animated"`: a bone name, a list, or a map `{ ["gesture model bone"] = "viewmodel bone" }`. When omitted GCAL uses the first of `ValveBiped.weapon_bone`, `weapon_bone`, `Weapon`, `weapon`, `tag_weapon`, `j_gun`, `v_weapon` found in both models; with no match it behaves like `"follow"`. |
 
 ```lua
 -- Both hands lift the gun and tilt it: the gun bone comes from the animation model.
@@ -321,7 +338,7 @@ GCAL:RegisterRightHandAnim("myaddon_chamber_check", {
 })
 ```
 
-The debug HUD shows the result, for example `gun animated [12]`, `gun animated (no gun bone matched, following hand)` or `gun follow [rigid]`.
+The debug HUD shows the result with the number of bones moved, for example `gun animated [12]`, `gun animated (no gun bone matched, following hand) [9]` or `gun follow [rigid] [40]`.
 
 **Behaviour**
 
@@ -333,24 +350,24 @@ The debug HUD shows the result, for example `gun animated [12]`, `gun animated (
 | `block_code_scope` | string | | Scope for `block_code`. Without one it blocks every scope. |
 | `thirdperson` | bool | true | `false` disables TPIK and multiplayer sync for this animation. |
 | `local_only` | bool | false | Never sent to other players. |
-| `locktoply` | bool | false | Places the source model at the eye instead of the viewmodel. On `legacy_left_arm` it also blends 25% between view and viewmodel angles, like VManip. |
-| `assurepos` | bool | false | On `legacy_left_arm`, parents the source model to the viewmodel (re-parented on weapon switch). On other tracks it acts like `locktoply`. |
+| `locktoply` | bool | false | Places the gesture model at the eye position and angles instead of the viewmodel's. On `legacy_left_arm` (where the gesture model is always at the eye) it instead pushes the angles 25% further past the eye angles, away from the viewmodel angles, on pitch and roll only, like VManip. |
+| `assurepos` | bool | false | On `legacy_left_arm`, places the gesture model at the eye with the viewmodel's angles and parents it to the viewmodel (re-placed on weapon switch). On other tracks it acts like `locktoply`. |
 | `legacy` | bool | false | VManip mode, set by the shim. |
 
-`legacy = true` enables tolerant sequence resolution (lowercase name, normalized and partial name matches, a `c_vmanip<name>` model filename, the model's only sequence), a surrogate (another registered animation with a matching name) or pose-only fallback for models reporting zero sequences, VManip flip handling, eye-placed source models, VManip's start checks (see [11](#11-migrating-from-vmanip-and-vmlegs)) and `VManipPreActCheck`. It disables TPIK and `gun_mode`.
+`legacy = true` enables tolerant sequence resolution (lowercase name, normalized and partial name matches, a `c_vmanip<name>` model filename, the model's only sequence), a surrogate (another registered animation with a matching name) or pose-only fallback for models reporting zero sequences, VManip flip handling, eye-placed gesture models, VManip's start checks (see [11](#11-migrating-from-vmanip-and-vmlegs)) and `VManipPreActCheck`. It disables TPIK and `gun_mode`.
 
 ### Model authoring guidelines
 
-GCAL expects a model under `models/` with a sequence it can resolve: a regular c_arms-style model, a VManip-style animation model, or an addon-owned gesture model containing the bones GCAL should read.
+GCAL expects a model under `models/` with a sequence it can resolve: a regular c_arms-style model, a VManip-style animation model, or your own animation model containing the bones GCAL should read.
 
 - Use ValveBiped arm bone names where possible (`ValveBiped.Bip01_L_UpperArm`, `ValveBiped.Bip01_L_Forearm`, `ValveBiped.Bip01_L_Hand`, fingers).
-- Make sure the source model contains the bones implied by `source_bones` / `source_hand`, and the viewmodel or hands contain `bones`.
-- Put props inside the animation model. GCAL draws the source model in firstperson, and the thirdperson prop clone is made from the same registered model, never from GCAL's own models.
+- Make sure the model contains the bones implied by `source_bones` / `source_hand`, and the viewmodel or hands contain `bones`.
+- Put props inside the animation model. GCAL draws the gesture model in firstperson, and the thirdperson prop clone is made from the same registered model, never from GCAL's own models.
 - Give the model an attachment if you want cambone; GCAL uses the first one.
 - Author for VManip timing: one cycle per second at `speed = 1`.
 - Use `sequence` when the animation name doesn't match the model's sequence.
 - If the firstperson sequence is a poor thirdperson pose, add `GCAL:RegisterTPIKOptions(name, { sequence = "..." })` instead of changing the firstperson registration.
-- Keep one gesture per animation name. Several registrations can share a model with different `sequence` values:
+- Keep one motion per animation name. Several registrations can share a model with different `sequence` values:
 
 ```lua
 local MODEL = "myaddon/c_shared_tools.mdl"
@@ -370,7 +387,7 @@ GCAL:RegisterSecondHandAnim("myaddon_tool_press", { model = MODEL, sequence = "t
 | `left_arm` | Native left / second-hand animations. |
 | `right_arm` | Native right-hand animations. |
 | `both_arms` | Native both-hands animations. |
-| `legacy_left_arm` | VManip animations registered through the shim. Anything played here uses the VManip renderer: left-arm bones with flip handling, `Legacy` blend curve only (no `easing_in` / `easing_out`, no `blend_weight`), no `gun_mode`. |
+| `legacy_left_arm` | Legacy animations. Anything played here uses the VManip renderer: left-arm bones with flip handling (a native animation played here is retargeted and culled for a flipped weapon but not mirrored, so it can render inside out), `Legacy` blend curve only (no `easing_in` / `easing_out`, no `blend_weight`), no `gun_mode`. |
 | `legs` | VMLegs animations. Drawn separately; no arm bones, TPIK, cambone or sync. |
 | any other string | Custom tracks. |
 
@@ -381,17 +398,20 @@ GCAL:PlayHand("myaddon_hand_signal", "right") -- right_arm, both play at once
 
 `GCAL:PlayHand(name, hand, trackID)` plays on `trackID` or the hand's standard track, ignoring the animation's registered track. `GCAL:PlaySecondHand(name, trackID)` is `PlayHand(name, "left", trackID)`. Both are shared; on the server they broadcast.
 
-- Use `left_arm`, `right_arm` or `both_arms` for normal hand gestures.
+- Use `left_arm`, `right_arm` or `both_arms` for normal hand animations.
 - Use a custom track when an animation is logically independent of the normal hand slot, and share it between mutually exclusive animations of one subsystem.
 - Tracks are runtime slots, not event IDs. Don't create a new track every time you play something.
 - Two tracks writing the same bones (for example `left_arm` and `legacy_left_arm`) overlap; avoid it.
-- On death every track stops and every queue (including `VManip.QueuedAnim`) is cleared. Nothing plays until the player is alive again.
+- While the local player is dead, every frame update stops every track and clears every queue (including `VManip.QueuedAnim`). Legacy animations refuse to start while dead, but `GCAL:Play` doesn't check for native animations: it starts the track, returns `true` and fires `on_start`, `GCALTrackStarted` and the multiplayer start, then the next update stops it again.
 
 ```lua
 GCAL:RegisterSecondHandAnim("myaddon_scanner_insert", {
     model = "myaddon/c_scanner.mdl",
     sequence = "scanner_insert",
-    track = "myaddon_scanner"
+    track = "myaddon_scanner",
+    on_interrupt = function(trackID, oldAnim, newAnim)
+        print(oldAnim .. " was interrupted by " .. newAnim)
+    end
 })
 
 GCAL:RegisterSecondHandAnim("myaddon_scanner_remove", {
@@ -411,16 +431,18 @@ If `myaddon_scanner_remove` starts while `myaddon_scanner_insert` is still playi
 | :------- | :---- | :------ | :---------- |
 | `GCAL:StopTrack(trackID, keepQueue)` | client | | Removes the track and fires the stop hooks. Drops its queued animation unless `keepQueue` is true (on `legacy_left_arm` this includes `VManip.QueuedAnim`). |
 | `GCAL:StopAllTracks()` | client | | Stops every track and clears every queue, including `VManip.QueuedAnim`. |
-| `GCAL:QueueAnim(name, trackID)` | client | bool | `false` if `name` isn't registered. |
+| `GCAL:QueueAnim(name, trackID)` | client | bool | `false` if `name` isn't registered. See [Interrupting and queueing](#interrupting-and-queueing). |
 | `GCAL:QuitHolding(trackID, animToStop)` | client | bool | See [Holding](#holding). |
 | `GCAL:PlaySegment(trackID, sequence, lastSegment, sounds)` | client | bool | See [Segments](#segments). |
-| `GCAL:SetCycle(trackID, cycle)` | shared | bool | Jumps to `cycle`; `false` when the track isn't active. |
+| `GCAL:SetCycle(trackID, cycle)` | shared | bool | Jumps to `cycle` and continues from there; `false` when the track isn't active. Not clamped: 1 or more ends a non-looping, non-segmented track on the next update. |
+
+`QueueAnim`, `QuitHolding` and `PlaySegment` don't exist on the server; calling them there errors.
 
 The server versions of `StopTrack` / `StopAllTracks` take recipients instead ([10](#10-multiplayer-and-networking)). In shared code, `GCAL:StopTrack(id, ply)` therefore means "keep the queue" on the client and "send to `ply`" on the server; guard it with `if SERVER`.
 
 ### Interrupting and queueing
 
-`GCAL:QueueAnim(name, trackID)` stores one animation per track (default: the animation's registered track) and plays it as soon as the track is free, at the start of the next frame update. A second `QueueAnim` on the same track overwrites the first. When the playing animation has `can_interrupt = false`, `GCAL:Play` on its track queues automatically and returns `true` (after the legacy checks and `VManipPrePlayAnim` have passed). Explicitly stopping a track (`GCAL:StopTrack`, `GCAL:StopAllTracks`, `gcal_stop`) also drops its queued animation; a natural finish or a replacement keeps it.
+`GCAL:QueueAnim(name, trackID)` stores one animation per track (default: the animation's registered track) and plays it as soon as the track is free, at the start of the next frame update. A second `QueueAnim` on the same track overwrites the first. When the playing animation has `can_interrupt = false`, `GCAL:Play` on its track queues automatically and returns `true` (after the legacy checks and `VManipPrePlayAnim` have passed). A queued animation leaves the queue just before GCAL plays it, so if that `GCAL:Play` fails (`"blocked"`, `"no_sequence"`, ...) it's gone. Explicitly stopping a track (`GCAL:StopTrack`, `GCAL:StopAllTracks`, `gcal_stop`) also drops its queued animation; a natural finish or a replacement keeps it. The legacy queue slot follows its own rules ([What the shim does](#what-the-shim-does)).
 
 ```lua
 local MODEL = "myaddon/c_tablet.mdl"
@@ -432,9 +454,6 @@ GCAL:RegisterSecondHandAnim("myaddon_tablet_open", {
     on_finish = function(trackID, animName, track)
         if GCAL.QueuedAnims[trackID] then return end -- a close was requested meanwhile, let it play
         GCAL:Play("myaddon_tablet_idle", trackID)
-    end,
-    on_interrupt = function(trackID, oldAnim, newAnim)
-        print(oldAnim .. " was interrupted by " .. newAnim)
     end
 })
 
@@ -459,7 +478,7 @@ GCAL:QuitHolding("left_arm")                       -- releases unless the animat
 GCAL:QuitHolding("left_arm", "myaddon_radio_hold") -- releases only that animation, even with preventquit
 ```
 
-`QuitHolding` runs `GCALPreHoldQuit` first (return `false` to block). It returns `true` when the release is accepted (or the track was already released) and fires `GCALHoldQuit` once, and `false` when the track isn't active, a hook blocked it, `preventquit` applies, or `animToStop` names another animation. A release also ends a `loop` and marks a segmented track's current segment as the last. It is synced to other players.
+`QuitHolding` runs `GCALPreHoldQuit` first (return `false` to block). It returns `true` when the release is accepted (or the track was already released) and fires `GCALHoldQuit` once, and `false` when the track isn't active, a hook blocked it, `preventquit` applies, or `animToStop` names another animation. A release also ends a [`loop`](#field-reference), and on a segmented track marks the current segment as the last without re-arming the blend-out, so a blend-out that is already due starts at once. Releases are synced to other players ([Thirdperson sync](#thirdperson-sync)).
 
 A hold-while-key-is-down pattern (clientside file, players run `bind b +myaddon_radio`):
 
@@ -475,7 +494,7 @@ end)
 
 ### Segments
 
-A `segmented` animation stays blended in across several sequences of its model. When a segment's cycle reaches 1 GCAL fires `GCALSegmentFinish` (also for the last segment, with `lastSegment = true`); answer with `GCAL:PlaySegment(trackID, sequence, lastSegment, sounds)`. After the last segment ends and the blend-out completes, the track stops.
+A `segmented` animation stays blended in across several sequences of its model. When a segment's cycle reaches 1 GCAL fires `GCALSegmentFinish` (also for the registered sequence, with `segment = nil`, and for the last segment, with `lastSegment = true`); answer with `GCAL:PlaySegment(trackID, sequence, lastSegment, sounds)`. After the last segment ends and the blend-out completes, the track stops. Until you answer, the track stays active and blended in, with its cycle running past 1, for as long as it takes; only the copies on other players' screens give up after 30 s ([limits](#thirdperson-sync)).
 
 ```lua
 GCAL:RegisterSecondHandAnim("myaddon_tool", {
@@ -495,7 +514,7 @@ hook.Add("GCALSegmentFinish", "MyAddon_Tool", function(trackID, animName, segmen
 end)
 ```
 
-`PlaySegment` returns `false` unless the track is segmented, its current segment has finished, the last segment hasn't been played yet, and the sequence exists on the source model. `sounds` is `{ [path] = seconds }` from the segment start (played with timers, skipped if the track changed or the player died). `GCALPrePlaySegment` can block it. Each successful call increments `segmentCount`. `QuitHolding` on a segmented track marks the current segment as the last. Segment changes are synced to other players ([10](#10-multiplayer-and-networking)).
+`PlaySegment` returns `false` unless the track is segmented, its current segment has finished, the last segment hasn't been played yet, and the sequence exists on the gesture model. `sounds` is `{ [path] = seconds }` from the segment start, in real seconds like the animation's [`sounds`](#field-reference) (same mute and menu-override rules), played with timers and skipped if the track changed or the player died. `GCALPrePlaySegment` can block it. Each successful call increments `segmentCount`. [`QuitHolding`](#holding) also ends a segmented track. Segment changes are synced to other players ([Thirdperson sync](#thirdperson-sync)).
 
 ### Callbacks
 
@@ -582,11 +601,11 @@ Every getter is safe to call when the track isn't active, so you can poll from `
 | `GCAL:GetActiveTrackIDs()` | shared | List of active track IDs. |
 | `GCAL:IsTrackActive(trackID)` | shared | `true` while the track exists with a valid model. |
 | `GCAL:GetCurrentAnim(trackID)` | shared | Animation name, or nil. |
-| `GCAL:GetCycle(trackID)` | shared | Cycle 0 to 1 (0 when inactive). |
-| `GCAL:SetCycle(trackID, cycle)` | shared | Jumps to `cycle` and continues from there; `false` when inactive. |
-| `GCAL:GetLerp(trackID)` | shared | Blend, 1 = weapon pose, 0 = full animation. Returns 0 when inactive, so pair it with `IsTrackActive`. |
-| `GCAL:IsLooping(trackID)` | shared | `true` while the track loops (`false` after a `QuitHolding`). |
-| `GCAL:GetTrackDuration(trackID)` | shared | The sequence's authored duration in seconds (not the playback length, see `speed`), or nil. |
+| `GCAL:GetCycle(trackID)` | shared | Cycle (0 when inactive). Usually 0 to 1, but not clamped: it runs past 1 while a segmented track waits for its next segment and during a final blend-out. |
+| `GCAL:SetCycle(trackID, cycle)` | shared | See [Control functions](#control-functions). |
+| `GCAL:GetLerp(trackID)` | shared | The [blend](#terms). Returns 0 (full animation) when inactive, so pair it with `IsTrackActive`. |
+| `GCAL:IsLooping(trackID)` | shared | `true` while the track loops; `false` from the first update after a `QuitHolding`. |
+| `GCAL:GetTrackDuration(trackID)` | shared | The sequence's authored duration in seconds (not the playback length, see `speed`), or nil. For a legacy pose-only track, the fallback [`duration`](#field-reference). On a segmented track it stays the registered sequence's duration; `PlaySegment` doesn't update it. |
 | `GCAL:IsSegmented(trackID)` | shared | `true` / `false`. |
 | `GCAL:GetCurrentSegment(trackID)` | shared | Sequence of the current segment (nil before the first `PlaySegment`). |
 | `GCAL:GetSegmentCount(trackID)` | shared | Segments played through `PlaySegment` (0 when inactive). |
@@ -594,12 +613,12 @@ Every getter is safe to call when the track isn't active, so you can poll from `
 | `GCAL:GetGunMode(trackID)` | client | `"follow"`, `"animated"` or nil. |
 | `GCAL:IsCodeBlocked(scope)` | shared | `true, track` or `false, nil`. |
 | `GCAL:GetCodeBlockers(scope)` | shared | `{ [trackID] = track }`. |
-| `GCAL:GetGestureModel(trackID)` | shared | Hidden source model, or nil. |
-| `GCAL:GetCamModel(trackID)` | shared | Camera model used for cambone, or nil. |
-| `GCAL:GetTPIKModel(trackID)` | shared | Separate TPIK source model (only exists in thirdperson when a TPIK `sequence` is set), or nil. |
+| `GCAL:GetGestureModel(trackID)` | shared | The gesture model, or nil. |
+| `GCAL:GetCamModel(trackID)` | shared | The camera model, or nil. |
+| `GCAL:GetTPIKModel(trackID)` | shared | The TPIK model, or nil. It's created when a TPIK track starts and its TPIK options set a `sequence` (even one that isn't found and falls back to the firstperson sequence), whether or not the view is in thirdperson right now. |
 | `GCAL:GetAllGestureModels()` | shared | `{ [trackID] = model }` for every active track except `legs`. |
-| `GCAL:IsThirdPersonEnabled()` | client | Whether `gcal_thirdperson` is on. |
-| `GCAL:IsLegacyBlendActive()` | client | Whether `legacy_left_arm` is active and its blend is below 1 (the old `VManip:IsActive()` meaning). |
+| `GCAL:IsThirdPersonEnabled()` | client | Whether `gcal_thirdperson` is on (and GCAL hasn't turned TPIK off internally). |
+| `GCAL:IsLegacyBlendActive()` | shared | Whether `legacy_left_arm` is active and its blend is below 1 (what the original VManip's `IsActive()` meant; GCAL's shim `VManip:IsActive()` doesn't check the blend). |
 | `GCAL:IsAnimEnabled(name)` / `GCAL:IsAnimSuppressed(name)` | client | Whether the player enabled / disabled the animation in the menu. |
 | `GCAL:IsAnimTPIKEnabled(name)` | client | Whether the player left TPIK on for the animation. |
 | `GCAL:GetAnimSoundOverride(name)` | client | Custom sound path set in the menu, or nil. |
@@ -614,12 +633,14 @@ Every getter is safe to call when the track isn't active, so you can poll from `
 | Field | Description |
 | :---- | :---------- |
 | `name`, `data` | Animation name and its registered data. |
-| `cycle`, `lerpVal` | Current cycle and blend (1 = weapon pose). |
+| `cycle`, `lerpVal` | Current cycle and [blend](#terms). |
 | `duration`, `speed` | Authored sequence duration and the animation's `speed`. |
 | `seqID`, `sequenceName` | Resolved firstperson sequence. |
 | `startTime` | `CurTime()` at start, reset on every loop. |
-| `model`, `camModel`, `tpikModel`, `thirdpersonModel` | Source, camera, TPIK source and prop-clone models (each may be nil). |
+| `realStartTime` | `CurTime()` when the track was created; not reset on loop. |
+| `model`, `camModel`, `tpikModel`, `thirdpersonModel` | Gesture, camera, TPIK and prop-clone models (each may be nil). |
 | `attachment` | `{ Pos, Ang }` of the camera attachment (cambone only). |
+| `camboneEnabled`, `camAng`, `camAngInt` | The animation's `cambone` (true unless set to false), `cam_ang` and `cam_angint`, with defaults filled in. |
 | `loop`, `holdTime`, `gestureOnHold`, `holdQuit` | Loop flag, absolute hold time, "frozen right now", "released". |
 | `segmented`, `curSegment`, `segmentCount`, `lastSegment`, `segmentFinished` | Segment state. |
 | `thirdperson` | Whether TPIK runs for this track. |
@@ -630,14 +651,14 @@ Adding your own fields (prefixed, like `track.myClickPlayed` above) is fine; the
 
 ### Animation adjustments
 
-Players can offset each animation from the menu (right-click an animation, "Edit offsets/TPIK..."). The values are stored in cookies (`gcal_anim_adjust_<name>_<field>`) and added to the global convars. All of these are client-only.
+Players can offset each animation from the menu (right-click an animation, "Edit offsets/TPIK..."). The values are stored in cookies (`gcal_anim_adjust_<name>_<field>`, with `<name>` sanitized as in [Recommended naming](#recommended-naming)) and added to the global convars. All of these are client-only.
 
 | Function | Realm | Description |
 | :------- | :---- | :---------- |
 | `GCAL:GetAnimationAdjustmentValue(name, field)` | client | Stored per-animation value (0 when unset or unknown field). |
 | `GCAL:SetAnimationAdjustmentValue(name, field, value)` | client | Stores and persists a value (0 deletes the cookie). |
 | `GCAL:ClearAnimationAdjustment(name)` | client | Resets every field of the animation. |
-| `GCAL:GetAnimationAdjustment(name)` | client | Combined convar + per-animation table `{ pos, ang, tpik, option_add, isZero }` (cached until a convar or value changes). |
+| `GCAL:GetAnimationAdjustment(name)` | client | Combined convar + per-animation table `{ pos, ang, tpik, option_add, isZero }` (cached until a convar or value changes). This is GCAL's cached table, so treat it as read-only. |
 | `GCAL:ApplyAnimationAdjustment(name, pos, ang)` | client | Returns `pos, ang` with the firstperson adjustment applied (offset along `ang`'s forward/right/up). |
 | `GCAL:GetTPIKAdjustment(name)` | client | `{ pos, ang, target_radius_add, smoothing_add }`. |
 | `GCAL:GetTPIKOptionAdd(name, option)` | client | Additive for `clone_offset_x/y/z`, `target_radius` or `smoothing`. |
@@ -653,7 +674,7 @@ Players can offset each animation from the menu (right-click an animation, "Edit
 Unknown fields are ignored.
 
 ```lua
--- Ship a better default for one player model setup, without touching the registration:
+-- Writes the player's own setting (the same cookie the menu edits), so it overrides their choice:
 GCAL:SetAnimationAdjustmentValue("myaddon_ping", "pos_x", 1.5)        -- 1.5 units forward
 GCAL:SetAnimationAdjustmentValue("myaddon_ping", "clone_offset_z", -1) -- thirdperson prop 1 unit down
 
@@ -676,46 +697,47 @@ GCAL:ClearAnimationAdjustment("myaddon_ping")
 | `GCAL:AddDebugEvent(text, color)` | shared (no-op on server) | Adds a line to the debug HUD's event list (keeps the last 32). |
 | `GCAL.GetTrackBlendFactor(track, t, curve)` | client | The eased, `blend_weight`-capped factor GCAL uses for a blend value `t`. Note the `.` call. |
 | `GCAL.Menu.OpenFrame()` / `GCAL.Menu.Refresh()` | client | Open the GCAL window / rebuild it if open. |
+| `GCAL.Menu.RefreshLists()` / `GCAL.Menu.RefreshActions()` | client | Rebuild only the animation and toggle lists / only the actions list, if the window is open. |
 
 ---
 
 ## 6. Hooks reference
 
-All hooks run on the client. Return nothing unless the table says a return value means something: `hook.Run` stops at the first listener that returns a value.
+Every hook GCAL fires runs on the client. Return nothing unless the table says a return value means something: `hook.Run` stops at the first listener that returns a value.
 
 ### GCAL hooks
 
 | Hook | Arguments | When |
 | :--- | :-------- | :--- |
 | `GCALTrackStarted` | `trackID, animName, track` | After a track starts (after `on_start`). |
-| `GCALTrackStopped` | `trackID, animName, track` | After a track stops for any reason (finish, `StopTrack`, replacement, death). |
+| `GCALTrackStopped` | `trackID, animName, track` | After a track stops for any reason (finish, `StopTrack`, replacement, death, or a [re-registration restart](#register)). |
 | `GCALAnimSuppressed` | `name, trackID` | `GCAL:Play` skipped an animation the player disabled. `trackID` is what was passed and may be nil. |
-| `GCALCodeBlockStarted` / `GCALCodeBlockStopped` | `trackID, animName, track, scope` | A `block_code` track starts / stops. |
+| `GCALCodeBlockStarted` / `GCALCodeBlockStopped` | `trackID, animName, track, scope` | A `block_code` track starts / stops, or re-registration turns `block_code` on / off for a running track. |
 | `GCALPreHoldQuit` | `trackID, animName, animToStop` | `GCAL:QuitHolding`. Return `false` to block. Not run by `VManip:QuitHolding`. |
 | `GCALHoldQuit` | `trackID, animName, animToStop` | A hold release was accepted (also from `VManip:QuitHolding`). Fires once per track. |
-| `GCALSegmentFinish` | `trackID, animName, segment, lastSegment, segmentCount` | A segment reached the end of its cycle. |
-| `GCALPrePlaySegment` | `trackID, animName, sequence, lastSegment` | `GCAL:PlaySegment`. Return `false` to block. |
-| `GCALPlaySegment` | `trackID, animName, sequence, lastSegment` | After a segment starts. |
+| `GCALSegmentFinish` | `trackID, animName, segment, lastSegment, segmentCount` | A segment reached the end of its cycle. Also fires for the registered sequence, with `segment = nil` ([Segments](#segments)). |
+| `GCALPrePlaySegment` | `trackID, animName, sequence, lastSegment` | `GCAL:PlaySegment`, also when called by `VManip:PlaySegment` (after `VManipPrePlaySegment`). Return `false` to block. |
+| `GCALPlaySegment` | `trackID, animName, sequence, lastSegment` | After a segment starts (before `VManipPlaySegment` when called by `VManip:PlaySegment`). |
 
 ### VManip-compatible hooks GCAL fires
 
 | Hook | Arguments | When |
 | :--- | :-------- | :--- |
-| `VManipPrePlayAnim` | `name` | Every `GCAL:Play`, on any track. Return `false` to block. Strategy `prePlayAnim` callbacks run through it. |
-| `VManipPostPlayAnim` | `name` | `legacy_left_arm` only: the first frame the blend leaves the weapon pose, or at the natural finish if it never did. |
+| `VManipPrePlayAnim` | `name` | Every `GCAL:Play` on any track that gets past the menu, registry, model and legacy start checks ([order](#play-from-the-client)). Not run for other players' synced tracks. Return `false` to block. Strategy `prePlayAnim` callbacks run through it. |
+| `VManipPostPlayAnim` | `name` | `legacy_left_arm` only: the first frame the [blend](#terms) drops below 1, or at the natural finish if it never did. |
 | `VManipPreActCheck` | `name, vm` | Legacy animations only, before the reload checks. Return `true` to skip them. Strategy `preActCheck` callbacks run through it. |
 | `VManipPreRemove` | `name` | Before `legacy_left_arm` is removed by `VManip:Remove()`, a natural finish or death. Not on replacement or `GCAL:StopTrack`. |
 | `VManipRemove` | none | After `legacy_left_arm` stops (after `GCALTrackStopped`). |
 | `VManipSegmentFinish` | `name, segment, lastSegment, segmentCount` | Any track, together with `GCALSegmentFinish`. |
 | `VManipPreHoldQuit` | `name, animToStop` | `VManip:QuitHolding` only. Return `false` to block. |
-| `VManipHoldQuit` | `name, animToStop` | `VManip:QuitHolding` was accepted. |
-| `VManipPrePlaySegment` | `name, sequence, lastSegment` | `VManip:PlaySegment` only. Return `false` to block. |
-| `VManipPlaySegment` | `name, sequence, lastSegment` | After `VManip:PlaySegment`. |
-| `VManipVMEntity` | `ply, weapon` | When building the render context, if no strategy with a `resolveViewModel` matches the weapon and another addon listens. Return an entity to render against instead of the viewmodel. |
+| `VManipHoldQuit` | `name, animToStop` | `VManip:QuitHolding` was accepted. Fires on every accepted call, even if the track was already released. |
+| `VManipPrePlaySegment` | `name, sequence, lastSegment` | `VManip:PlaySegment` only, before `GCALPrePlaySegment`. Return `false` to block. |
+| `VManipPlaySegment` | `name, sequence, lastSegment` | After `VManip:PlaySegment`, after `GCALPlaySegment`. |
+| `VManipVMEntity` | `ply, weapon` | When building the render context, if the matching strategy has no `resolveViewModel` (or no strategy matches) and something listens: another addon's hook or `GAMEMODE.VManipVMEntity` (checked once per second). Only the first strategy whose `detect` passes counts, even if a later one has `resolveViewModel`. Return an entity to render against instead of the viewmodel. |
 
 ```lua
--- Block every GCAL and VManip gesture while sprinting:
-hook.Add("VManipPrePlayAnim", "MyAddon_NoGesturesWhileSprinting", function(name)
+-- Block every native and legacy animation while sprinting:
+hook.Add("VManipPrePlayAnim", "MyAddon_NoAnimsWhileSprinting", function(name)
     local ply = LocalPlayer()
     if IsValid(ply) and ply:IsSprinting() then return false end
 end)
@@ -723,7 +745,7 @@ end)
 -- Tell the player why nothing happened:
 hook.Add("GCALAnimSuppressed", "MyAddon_Suppressed", function(name)
     if string.StartsWith(name, "myaddon_") then
-        notification.AddLegacy("This gesture is disabled in the GCAL menu.", NOTIFY_HINT, 3)
+        notification.AddLegacy("This animation is disabled in the GCAL menu.", NOTIFY_HINT, 3)
     end
 end)
 ```
@@ -732,43 +754,55 @@ end)
 
 Useful when debugging conflicts. Don't remove these unless you replace what they do.
 
-| Hook | Identifier | Purpose |
-| :--- | :--------- | :------ |
-| `Think` | `GCAL_ThinkUpdateTracks` | Advances tracks when nothing renders. |
-| `PreDrawPlayerHands` | `GCAL_RenderHands` | Firstperson arm pass. |
-| `PostDrawViewModel` | `VManip` | Firstperson arm pass. The name must stay `VManip`: MW Base calls it directly. |
-| `PreDrawViewModel` | `GCAL_GunBones` | `gun_mode`. |
-| `PreDrawViewModels` | `GCAL_RenderLegs` | VMLegs. |
-| `NeedsDepthPass` | `GCAL_VManipCamAttachment` | Reads the cambone attachment each frame. |
-| `CalcView` | `GCAL_VManipCam` | Applies cambone. |
-| `PrePlayerDraw` / `PostPlayerDraw` | `GCAL_RenderThirdPerson`, `GCAL_RenderThirdPersonModels`, `GCAL_MP_*` | TPIK and prop clones (local and remote). |
-| `ARC9_TPIK_PostSolve` | `GCAL_RenderARC9ThirdPerson` | TPIK on top of ARC9's. |
-| `StartCommand` / `TFA_PreReload` | `GCAL_VManipPreventReload` / `GCAL_VManipPreventTFAReload` | Block reloads while a legacy animation is visible. |
-| `InitLoadAnimations` / `PreLoadAnimations` | `GCAL_DynaBase_*` | DynaBase sources. |
-| `OnLuaError` | `GCAL_UnhandledException` | Error summaries ([12](#12-debugging)). |
+| Hook | Identifier | Realm | Purpose |
+| :--- | :--------- | :---- | :------ |
+| `Think` | `GCAL_ThinkUpdateTracks` | client | Advances tracks when nothing renders. |
+| `PreDrawPlayerHands` | `GCAL_RenderHands` | client | Firstperson arm pass. |
+| `PostDrawViewModel` | `VManip` | client | Firstperson arm pass. The name must stay `VManip`: MW Base calls it directly. |
+| `PreDrawViewModel` | `GCAL_GunBones` | client | `gun_mode`. |
+| `PreDrawViewModels` | `GCAL_RenderLegs` | client | VMLegs. |
+| `NeedsDepthPass` | `GCAL_VManipCamAttachment` | client | Reads the cambone attachment each frame. |
+| `CalcView` | `GCAL_VManipCam` | client | Applies cambone. |
+| `PrePlayerDraw` / `PostPlayerDraw` | `GCAL_RenderThirdPerson` / `GCAL_RenderThirdPersonModels` | client | Local TPIK and prop clone. |
+| `PrePlayerDraw` / `PostPlayerDraw` | `GCAL_MP_RenderThirdPerson` / `GCAL_MP_RenderThirdPersonModels` | client | Other players' TPIK and prop clones. |
+| `ARC9_TPIK_PostSolve` | `GCAL_RenderARC9ThirdPerson` | client | Local TPIK on top of ARC9's. |
+| `StartCommand` / `TFA_PreReload` | `GCAL_VManipPreventReload` / `GCAL_VManipPreventTFAReload` | client | Block reloads while a legacy animation is visible ([Reload handling](#reload-handling)). |
+| `HUDPaint` | `GCAL_DebugHUD` | client | Debug HUD ([12](#12-debugging)). |
+| `GCALTrackStarted`, `GCALTrackStopped`, `GCALHoldQuit`, `GCALPlaySegment` | `GCAL_MP_Announce` | client | Sends your tracks to the server for [thirdperson sync](#thirdperson-sync). Removing these silently breaks sync. |
+| `Think` | `GCAL_MP_UpdateRemote` | client | Advances and expires other players' tracks. |
+| `EntityRemoved` | `GCAL_MP_Cleanup` | client | Drops a leaving player's tracks. |
+| `GCALTrackStarted` / `GCALTrackStopped` | `GCAL_MenuTracks` | client | Refreshes the menu's track list. |
+| `VManipPrePlayAnim` | `GCAL_Compat_StrategyPrePlay` | client | Runs strategy `prePlayAnim` ([9](#9-weapon-base-strategies)). |
+| `VManipPreActCheck` | `GCAL_Compat_StrategyActCheck` | client | Runs strategy `preActCheck`. |
+| `VManipVMEntity` | `GCAL_Compat_StrategyVMEntity` | client | Answers for other addons with strategy `resolveViewModel`. GCAL looks this identifier up by name to ignore its own answer, so don't rename it. |
+| `VManipLegsVMEntity` | `GCAL_Compat_StrategyLegsVMEntity` | client | Strategy `resolveLegsViewModel`. GCAL itself never runs this hook. |
+| `InitLoadAnimations` / `PreLoadAnimations` | `GCAL_DynaBase_RegisterSources` / `GCAL_DynaBase_PreLoad` | shared | [DynaBase](#dynabase) sources. |
+| `InitPostEntity` | `GCAL_DynaBase_LateRegister` | shared | Registers DynaBase sources added late. |
+| `InitPostEntity` | `GCAL_ImportLegacy_Late` | shared | Rescans `vmanip/anims` ([What the shim does](#what-the-shim-does)). |
+| `OnLuaError` | `GCAL_UnhandledException` | shared | Error summaries ([12](#12-debugging)). |
 
 ---
 
 ## 7. Thirdperson (TPIK)
 
-When the local player is drawn in thirdperson (`ShouldDrawLocalPlayer()` or another view entity) and `gcal_thirdperson` is on (the default), GCAL projects active arm tracks onto the player model. Whether a track uses TPIK is decided when it starts: `gcal_thirdperson` must be on, the animation must not set `thirdperson = false` or be `legacy`, and the player must not have turned TPIK off for it in the menu (TOGGLES section, "TPIK" tab). The `legs` track never uses TPIK.
+When the local player is drawn in thirdperson (`ShouldDrawLocalPlayer()` or another view entity) and `gcal_thirdperson` is on (the default), GCAL projects active arm tracks onto the player model. Whether a track uses TPIK is decided when it starts, and again when its animation is re-registered: `gcal_thirdperson` must be on, the animation must not set `thirdperson = false` or be a legacy animation, and the player must not have turned TPIK off for it in the menu (TOGGLES section, "TPIK" tab). Rendering also checks `gcal_thirdperson` every frame, so turning it off stops TPIK at once, while turning it on doesn't affect tracks that are already running. The local player must be alive. The `legs` track never uses TPIK.
 
 ### How it works
 
 Each frame, for each TPIK track:
 
-1. The TPIK source model (the TPIK `sequence` copy, or the firstperson source model) is placed at the player's eye with the eye angles, scaled by `model_scale`.
+1. The TPIK model, or the gesture model when there is none (the "animated model" below), is placed at the player's eye with the eye angles, scaled by `model_scale`.
 2. GCAL captures the player's own pose for `Spine4` and both arms.
-3. The anchor offset is the difference between the player's and the source model's upper arms: the average of both sides with IK, the first side found (left, then right) in direct mode.
-4. The source's animated hand plus the anchor offset becomes the hand target, clamped per axis to `Spine4 ± target_radius`. `offset_x/y/z`, `gcal_tpik_offset_*` and the per-animation TPIK adjustment are added after the clamp, so they can push past it. `gcal_tpik_angle_*` (plus the per-animation angle) is added to the hand's angles. A `scale_bones` `Hand` entry scales the target's distance from the player's own hand.
+3. The anchor offset is the difference between the player's and the animated model's upper arms: the average of both sides with IK, the first side found (left, then right) in direct mode.
+4. The animated model's hand plus the anchor offset becomes the hand target, clamped per axis to `Spine4 ± target_radius`. `offset_x/y/z`, `gcal_tpik_offset_*` and the per-animation TPIK adjustment are added after the clamp, so they can push past it. `gcal_tpik_angle_*` (plus the per-animation angle) is added to the hand's angles. A `scale_bones` `Hand` entry scales the target's distance from the player's own hand.
 5. The target, the hand angles and the elbow direction are smoothed (`smoothing`) relative to `Spine4`, so hands don't trail behind a moving player.
-6. The track blend (`blend_per_bone` overrides it per bone, `lock_bones` forces it to 1) moves the target, the hand angles and the elbow direction toward the player's own pose.
+6. The track's [blend](#terms), eased and clamped to 0..1 (`blend_per_bone` overrides it per bone, `lock_bones` forces it to 1), moves the target, the hand angles and the elbow direction toward the player's own pose.
 7. A two-bone IK solve places the upper arm, forearm and hand using the player model's own bone lengths, so the arm never stretches or detaches. The elbow bends the way the animation's elbow does (falling back to the player's elbow, then down and outward). If the target is out of reach, the arm points at it fully extended.
 8. Upper arm and forearm twist come from the animation; fingers and other mapped children are copied relative to their parent bone; unmapped children (helper bones, finger tips) follow their parent. The result is cached for the frame and written to the player model, then the prop clone is positioned.
 
-An arm is solved with IK only when its `UpperArm`, `Forearm` and `Hand` are all mapped and none of `UpperArm` / `Forearm` is in `lock_bones`. Other mapped bones, or every bone when `ik = false` or `gcal_tpik_ik 0`, use the direct method: each bone is copied from the source with the anchor offset and clamp, offset, angle-adjusted, scaled by `scale_bones`, smoothed and blended per bone.
+An arm is solved with IK only when its `UpperArm`, `Forearm` and `Hand` are all mapped, none of `UpperArm` / `Forearm` is in `lock_bones`, and both arm segments of the player model have a length (at least 0.01 units). Other mapped bones, or every bone when `ik = false` or `gcal_tpik_ik 0`, use the direct method: each bone is copied from the animated model with the anchor offset and clamp, offset, angle-adjusted, scaled by `scale_bones`, smoothed and blended per bone. The direct method uses the eased blend without the 0..1 clamp, so an overshooting easing such as `OutElastic` can push those bones past the player's pose.
 
-This works with any player model that has the ValveBiped arm bones (plus `Spine4` for the clamp and smoothing). During a TFA reload (`weapon:GetStatus() == 5`) GCAL writes no arm bones, in firstperson or thirdperson.
+This works with any player model that has the ValveBiped arm bones (plus `Spine4` for the clamp and smoothing). During a reload the local player's thirdperson arms are left alone and the prop clone is hidden ([Reload handling](#reload-handling)).
 
 ### Options reference
 
@@ -789,23 +823,31 @@ GCAL:RegisterTPIKOptions("myaddon_radio_hold", {
 })
 ```
 
-`GCAL:RegisterTPIKOptions(name, options)` (shared) returns `false` when `options` isn't a table, otherwise `true`, and replaces any options previously registered for that name. It doesn't need the animation to exist yet. Unknown keys print an error with a stack trace and are dropped; renamed and removed keys print a one-time deprecation warning ([15](#15-deprecated-and-removed-fields)). Values are coerced: numbers through `tonumber` (0 on failure), bools through `tobool`, strings through `tostring`; tables are kept as-is. Assigning `GCAL.TPIKOptions[name] = { ... }` directly skips validation. A track reads its options when it starts or its animation is re-registered, so re-register the animation (or restart the track) after changing options at runtime.
+`GCAL:RegisterTPIKOptions(name, options)` (shared) returns `false` without a `name` or when `options` isn't a table, otherwise `true`, and replaces any options previously registered for that name. It doesn't need the animation to exist yet. GCAL stores a deep copy, so changing your table afterwards has no effect.
+
+- Unknown keys print an error with a stack trace and are dropped; renamed and removed keys print a one-time deprecation warning ([15](#15-deprecated-and-removed-fields)).
+- Values are coerced: numbers through `tonumber` (0 on failure), bools through `tobool`, strings through `tostring`.
+- Table-valued keys aren't checked. A string passed as `lock_bones`, `scale_bones` or `blend_per_bone` is accepted and then errors while the track renders, so always pass tables there.
+- If both `sequence` and one of its aliases are given, the alias is dropped.
+- Assigning `GCAL.TPIKOptions[name] = { ... }` directly skips all of this.
+
+A track keeps the options it had when it started, refreshed when its animation is re-registered. A track that started with no options at all looks them up every frame, so options registered later apply at once, except bone rules and material hiding, which are set up once per track. Re-registering never creates a TPIK model for a running track: adding a `sequence` then switches the prop clone to it while the arms still follow the gesture model, so restart the track instead.
 
 | Key | Type | Default | Description |
 | :-- | :--- | :------ | :---------- |
 | `sequence` | string | firstperson sequence | Thirdperson-only sequence; falls back to the firstperson one if not found. Aliases: `anim`, `animation`. The prop clone follows it too. |
 | `ik` | bool | true | Solves the arms with two-bone IK. `false` uses the direct bone copy. |
 | `model` | bool | true | Enables the prop clone. `false` disables it. |
-| `model_bone` | string | | Only this source bone counts for the distance check. |
-| `model_max_distance` | number | 32 | Hides the clone when its nearest hitbox center or bone is farther than this from the player's hand. 0 disables the check. |
+| `model_bone` | string | | Only this bone of the model counts for the distance check. |
+| `model_max_distance` | number | 32 | Hides the clone when its nearest hitbox center or bone is farther than this from the player's hand (the left hand if GCAL wrote it, otherwise the right; with neither, the check is skipped). If `model_bone` isn't found, every bone counts. 0 disables the check. |
 | `hide_materials` | table/string | | Extra material-name substrings (case-insensitive) to hide on the clone. |
 | `keep_materials` | table/string | | Material-name substrings to keep visible; beats auto-hiding and `hide_materials`. |
 | `target_radius` | number | 38 | Half-size of the clamp box around `Spine4`. |
 | `smoothing` | number | 18 | Smoothing speed, clamped to 0..60. 0 disables smoothing. |
 | `offset_x` / `offset_y` / `offset_z` | number | 0 | Forward / right / up offset in eye-angle space, after the clamp. |
-| `blend_per_bone` | table | | `{ [nameSubstring] = blend }`: fixed blend for matching bones (0 = full animation, 1 = player's pose). Replaces the track's blend in and out for those bones. |
+| `blend_per_bone` | table | | `{ [nameSubstring] = blend }`: fixed [blend](#terms) for matching bones (0 = full animation, 1 = player's pose; not clamped, so values outside 0..1 overshoot). Replaces the track's blend in and out for those bones. |
 | `lock_bones` | table | | Bone-name substrings kept at the player's pose. Locking a `Hand` keeps the IK target at the player's hand; locking an `UpperArm` or `Forearm` turns IK off for that arm. |
-| `scale_bones` | table | | `{ [nameSubstring] = scale }`: scales each matching bone's distance from the player's pose. With IK only the `Hand` entry is used (it scales the target). |
+| `scale_bones` | table | | `{ [nameSubstring] = scale }`: scales each matching bone's distance from the player's pose. An arm solved with IK only uses the `Hand` entry (it scales the target), and its fingers ignore `scale_bones` and smoothing. Other mapped bones and arms using the direct method use the entry matching their own name. |
 | `model_offset` | table | | `{ [boneName] = Vector(x, y, z) }`: world-space offset per prop-clone bone. |
 | `clone_offset_x` / `clone_offset_y` / `clone_offset_z` | number | 0 | Forward / right / up offset of the whole prop clone, in eye-angle space. |
 
@@ -820,7 +862,7 @@ GCAL:RegisterTPIKOptions("myaddon_spray", {
 })
 ```
 
-A typical tuning loop for a gesture that looks wrong in thirdperson:
+A typical tuning loop for an animation that looks wrong in thirdperson:
 
 ```lua
 GCAL:RegisterTPIKOptions("myaddon_salute", {
@@ -834,9 +876,9 @@ GCAL:RegisterAnim("myaddon_salute", GCAL:GetAnim("myaddon_salute")) -- refresh a
 
 ### Prop clone
 
-A second clientside model of the registered model, playing the TPIK sequence, renders addon props (spray cans, tablets) on the player. Each frame it copies the source pose, shifted so the source hand lands on the player's solved hand, then adds `clone_offset_*`, `gcal_clone_offset_*`, the per-animation clone adjustment and `model_offset`. With `gcal_tpik_clone_rotate 1` it is also rotated with the solved hand instead of only moved. It uses `model_scale` and the source model's skin and bodygroups.
+A second clientside model of the registered model, playing the TPIK sequence, renders addon props (spray cans, tablets) on the player. Each frame it copies the animated model's pose, shifted so its hand lands on the player's solved hand, then adds `clone_offset_*`, `gcal_clone_offset_*`, the per-animation clone adjustment and `model_offset`. With `gcal_tpik_clone_rotate 1` it is also rotated with the solved hand instead of only moved. It uses the animation's `model_scale`, `model_skin` and `model_bodygroups`.
 
-Materials whose names look like viewmodel arms (`c_arm`, `/arms`, `_arms`, `arm_`, `forearm`, `/hands`, `_hands`, `hand_`, `glove`, `sleeve`, `player_shared`) are hidden automatically. If that would hide every material, they are restored.
+Materials whose names look like viewmodel arms (`c_arm`, `/arms`, `_arms`, `arm_`, `forearm`, `/hands`, `_hands`, `hand_`, `glove`, `sleeve`, `player_shared`) are hidden automatically. If nothing would be left visible, the auto-hidden materials are restored; if `hide_materials` alone hides everything, the clone isn't drawn.
 
 ```lua
 GCAL:RegisterTPIKOptions("myaddon_tablet", {
@@ -847,7 +889,7 @@ GCAL:RegisterTPIKOptions("myaddon_tablet", {
 
 ### ARC9
 
-On ARC9 weapons with native TPIK available (`ARC9.TPIK.NativeExtensionPoints` and `ARC9.TPIK.GetIKTargets` exist, `arc9_tpik` is on, and neither `weapon.NoTPIK`, `ARC9.NoTPIK` nor the processed `NoTPIK` value is set), the render method is `arc9_tpik`: GCAL waits for ARC9's `ARC9_TPIK_PostSolve` hook and overlays its tracks on ARC9's pose. Everywhere else, including ARC9 weapons without native TPIK, the method is `normal`: GCAL's own pass in `PrePlayerDraw`. A strategy chooses the method with `thirdPersonMethod` ([9](#9-weapon-base-strategies)).
+On ARC9 weapons with native TPIK available (`ARC9.TPIK.NativeExtensionPoints` and `ARC9.TPIK.GetIKTargets` exist, `arc9_tpik` is on or doesn't exist, and neither `weapon.NoTPIK`, `ARC9.NoTPIK` nor the processed `NoTPIK` value is set), the render method is `arc9_tpik`: GCAL waits for ARC9's `ARC9_TPIK_PostSolve` hook and overlays its tracks on ARC9's pose. Everywhere else, including ARC9 weapons without native TPIK, the method is `normal`: GCAL's own pass in `PrePlayerDraw`. A strategy chooses the method with `thirdPersonMethod` ([9](#9-weapon-base-strategies)). The method only applies to the local player; other players' tracks always use GCAL's own pass.
 
 ### Global tuning
 
@@ -861,7 +903,7 @@ Other players' animations are covered in [10](#10-multiplayer-and-networking).
 
 GCAL can drive the local player's firstperson view from the first attachment of the animation's model, replicating VManip's camera bone. It is on by default for every animation whose model has an attachment (VMLegs animations opt out).
 
-When a track starts with `gcal_cambone` on and the animation's `cambone` isn't `false`, GCAL creates a hidden camera model (`camModel`) at the world origin playing the same sequence (turning the convar on later doesn't add one to a running track). Each frame, while the track's blend is below 1, it reads that model's first attachment into `track.attachment`. In `CalcView` (firstperson, view entity is the player, while some track's blend is below 1) GCAL first runs the other `CalcView` hooks, then passes the result through the cambone handlers for each track with an attachment. The default handler, `"vmanip"` at priority 0, adds `(attachment.Ang - cam_ang) * cam_angint * (1 - lerpVal)` to the view angles.
+When a track starts with `gcal_cambone` on and the animation's `cambone` isn't `false`, GCAL creates a hidden camera model (`camModel`) at the world origin playing the same sequence (turning the convar on later doesn't add one to a running track). Each frame, while the track's blend is below 1, it reads that model's first attachment into `track.attachment`. In `CalcView` (firstperson, view entity is the player, while some track's blend is below 1) GCAL first runs `hook.Run("CalcView")` again (which, as usual, returns the first listener's view, or the gamemode's), then passes the result through the cambone handlers for each track with an attachment. If another addon's `CalcView` listener runs before `GCAL_VManipCam` and returns a view, GCAL's listener never runs and cambone does nothing. A track keeps its last `attachment` after it blends out, and still goes through the handlers while some other track is below 1, so handlers must scale by `1 - lerpVal`. The default handler, `"vmanip"` at priority 0, adds `(attachment.Ang - cam_ang) * cam_angint * (1 - lerpVal)` to the view angles.
 
 ```lua
 GCAL:RegisterAnim("myaddon_look", {
@@ -878,7 +920,7 @@ GCAL:RegisterSecondHandAnim("myaddon_calm_ping", {
 
 `cambone = true` behaves like leaving it unset: `gcal_cambone 0` disables cambone for every animation. The menu's "Cambone" toggle (SETTINGS) switches the convar. The fields are listed in [3](#3-registering-animations).
 
-To find the right `cam_ang` for a new model, print the attachment at the rest pose and use that value:
+To find the right `cam_ang` for a new model, print the attachment and use the first value printed (the rest pose). It only updates in firstperson while the blend is below 1, so later lines repeat the last value:
 
 ```lua
 hook.Add("Think", "MyAddon_PrintCamAng", function()
@@ -891,7 +933,7 @@ end)
 
 `GCAL:RegisterCamBoneHandler(id, priority, fn)` (shared, only used clientside) adds a handler. All handlers run in priority order (lower first, ties by id) for every track with an attachment, each receiving the previous handler's output. Registering an existing id replaces it; `GCAL:RemoveCamBoneHandler(id)` removes it. Both return `true` / `false` (`false` for a missing id or function, or an unknown id on removal). Replacing or removing `"vmanip"` changes cambone for every addon.
 
-```
+```text
 fn(id, track, ply, origin, angles, fov, attachment, camAng, camAngInt, lerpVal, handler)
   -> origin, angles, fov
 ```
@@ -904,7 +946,7 @@ fn(id, track, ply, origin, angles, fov, attachment, camAng, camAngInt, lerpVal, 
 | `origin`, `angles`, `fov` | View so far. Always return all three, modified or not. |
 | `attachment` | `{ Pos, Ang }` of the camera attachment. Never nil when handlers run. |
 | `camAng`, `camAngInt` | The track's `cam_ang` and `cam_angint`. |
-| `lerpVal` | Blend, 1 = weapon pose, 0 = full animation. Scale your effect by `1 - lerpVal` so it fades with the animation. |
+| `lerpVal` | The track's [blend](#terms). Scale your effect by `1 - lerpVal` so it fades with the animation. |
 | `handler` | The handler's table `{ id, priority, fn }`. |
 
 To give one animation its own camera response, zero its `cam_angint` so the default handler adds nothing for it, then handle it yourself:
@@ -935,7 +977,7 @@ GCAL:RegisterCamBoneHandler("myaddon_recoil", 10,
 
 ## 9. Weapon-base strategies
 
-Special weapon-base behaviour lives in clientside strategies instead of one-off checks in the renderer. GCAL checks them in order and uses the first whose `detect` returns true (cached per weapon for 0.5 s of `RealTime()`). Built-in order: `tfa`, `arccw`, `arc9`, `mwbase`. New strategies are appended; registering an existing id replaces it in place. With no match GCAL uses the regular viewmodel and hands entity.
+Special weapon-base behaviour lives in clientside strategies instead of one-off checks in the renderer. GCAL checks them in order and uses the first whose `detect` returns true (cached per weapon for 0.5 s of `RealTime()`). Built-in order: `tfa`, `arccw`, `arc9`, `mwbase`. New strategies are appended; registering an existing id replaces it in place. With no match GCAL uses the regular viewmodel and hands entity, unless another addon answers [`VManipVMEntity`](#vmanip-compatible-hooks-gcal-fires) (which is also asked when the matching strategy has no `resolveViewModel`).
 
 | Function | Realm | Returns |
 | :------- | :---- | :------ |
@@ -950,10 +992,7 @@ Special weapon-base behaviour lives in clientside strategies instead of one-off 
 | `arc9` | `weapon.ARC9`, `weapon.ARC9Weapon`, `Base == "arc9_base"`, or `DoTPIK` + `GetWM` functions | Owner's viewmodel. Blocks animations while `GetReloading()`. Thirdperson method `arc9_tpik` when available ([7](#7-thirdperson-tpik)). |
 | `mwbase` | valid `weapon.m_ViewModel` | Renders against `weapon.m_ViewModel`. Blocks animations while `GetIsReloading()`. |
 
-For every strategy the arm target is the viewmodel when it has any target bone, otherwise the hands entity (`GCAL:FindArmTarget`), unless the strategy sets `resolveArmTarget`. Separately, and for every weapon:
-
-- while a VManip animation is visible (`legacy_left_arm` blend < 1) GCAL strips `IN_RELOAD` in firstperson and returns `"no"` from `TFA_PreReload`;
-- while `weapon:GetStatus() == 5` (TFA's reload status) GCAL skips writing arm and gun bones.
+For every strategy the arm target is the viewmodel when it has any target bone, otherwise the hands entity (`GCAL:FindArmTarget`), unless the strategy sets `resolveArmTarget`. Reloads get extra handling for every weapon, strategy or not ([Reload handling](#reload-handling)).
 
 ```lua
 if CLIENT then
@@ -988,15 +1027,15 @@ end
 | Callback | Called | Return |
 | :------- | :----- | :----- |
 | `detect(ply, weapon)` | **Required.** Strategy lookup. | Truthy if the strategy handles this weapon. |
-| `resolveViewModel(ply, weapon, vm, handsEnt, context)` | Each frame, building the render context. | Entity to render against (invalid keeps `vm`). When present, `VManipVMEntity` listeners aren't consulted. |
+| `resolveViewModel(ply, weapon, vm, handsEnt, context)` | Each frame, building the render context. | Entity to render against (invalid keeps `vm`). When present, `VManipVMEntity` listeners aren't consulted. When GCAL calls it to answer another addon's `VManipVMEntity`, `handsEnt` is nil and the strategy table is passed in place of `context`, so check `context` before reading render-context fields. |
 | `resolveArmTarget(ply, weapon, vm, handsEnt, targetBones, context)` | Per track, per frame (cached per bone list for the frame). | Entity to write arm bones to (invalid falls back to `FindArmTarget`). |
-| `prePlayAnim(ply, weapon, animName, strategy)` | Every `GCAL:Play`, through `VManipPrePlayAnim`, with the local player's active weapon. | `false` blocks the animation, native and legacy alike. |
+| `prePlayAnim(ply, weapon, animName, strategy)` | Every `GCAL:Play` that reaches [`VManipPrePlayAnim`](#vmanip-compatible-hooks-gcal-fires), through that hook, with the local player's active weapon. | `false` blocks the animation, native and legacy alike. |
 | `preActCheck(ply, weapon, animName, vm, strategy)` | Legacy animations only, through `VManipPreActCheck`. | `true` skips the reload checks. |
 | `thirdPersonMethod(ply, weapon, strategy)` | Thirdperson rendering. | `"arc9_tpik"` or `"normal"`. Any other value renders like `"normal"`. Only return `"arc9_tpik"` when ARC9 actually fires `ARC9_TPIK_PostSolve` for that weapon, or nothing renders. |
 
-Omit callbacks you don't need. The built-ins also define `resolveLegsViewModel`, but it is only reachable through a `VManipLegsVMEntity` hook that GCAL itself never runs, so legs don't use strategies. GCAL also answers `VManipVMEntity` for other addons that run it, using the matching strategy's `resolveViewModel`.
+Omit callbacks you don't need. The built-ins also define `resolveLegsViewModel`, but it is only reachable through a `VManipLegsVMEntity` hook that GCAL itself never runs, so legs don't use strategies. Registering a strategy resets the detection cache, so a replaced strategy applies at once.
 
-A smaller strategy that only blocks gestures during an action of your own base:
+A smaller strategy that only blocks animations during an action of your own base:
 
 ```lua
 GCAL:RegisterWeaponBaseStrategy("mybase", {
@@ -1004,6 +1043,14 @@ GCAL:RegisterWeaponBaseStrategy("mybase", {
     prePlayAnim = function(ply, weapon) if weapon:GetInspecting() then return false end end
 })
 ```
+
+### Reload handling
+
+Separately from strategies, GCAL handles reloads for every weapon:
+
+- While a legacy animation is visible (`legacy_left_arm` [blend](#terms) below 1), GCAL strips `IN_RELOAD` whenever the local player isn't drawn (firstperson or another view entity) and returns `"no"` from `TFA_PreReload`.
+- While the local player's weapon has a `GetStatus` function that returns 5 (TFA's reload status; any base that reports it counts), GCAL writes no arm or gun bones for the local player, in firstperson or thirdperson, and hides their prop clone. Other players' synced tracks are still posed during their reloads.
+- Legacy animations refuse to start during a reload ([start checks](#what-the-shim-does)). Native animations don't run those checks, but the built-in `arccw`, `arc9` and `mwbase` strategies still block them during their reloads.
 
 ---
 
@@ -1021,12 +1068,12 @@ The server doesn't play animations; it tells clients to.
 | `GCAL:StopAllTracks(recipients)` | server | Clients stop every track. |
 | `GCAL:PlayHand(name, hand, trackID)` / `GCAL:PlaySecondHand(name, trackID)` | shared | On the server these broadcast; they take no recipients. |
 
-The server doesn't check the registry; the animation must be registered on the clients. The legacy `VManip_SimplePlay` (string: animation, runs `VManip:PlayAnim`) and `VManip_StopHold` (string: animation or `""`, runs `VManip:QuitHolding`) net messages still work for old server code.
+The animation must be registered on the clients ([Play from the server](#play-from-the-server)). The legacy `VManip_SimplePlay` (string: animation, runs `VManip:PlayAnim`) and `VManip_StopHold` (string: animation or `""`, runs `VManip:QuitHolding`) net messages still work for old server code.
 
 | Net message | Direction | Payload |
 | :---------- | :-------- | :------ |
 | `GCAL_Play` | server -> client | `string name`, `string trackID` (`""` = registered track) |
-| `GCAL_Stop` | server -> client | `string trackID` (`""` = all tracks) |
+| `GCAL_Stop` | server -> client | `string trackID` (`""` = `StopAllTracks`, so every queue is cleared too) |
 | `GCAL_MP_Sync` | both | Thirdperson sync, internal. |
 | `VManip_SimplePlay`, `VManip_StopHold` | server -> client | Legacy. |
 
@@ -1058,24 +1105,26 @@ GCAL:StopAllTracks(player.GetAll()) -- e.g. on round restart
 
 ### Thirdperson sync
 
-When a track starts on a client and its animation doesn't set `thirdperson = false` or `local_only` (and it isn't on `legs`), GCAL tells the server, which relays the start to the players in the sender's PVS (if nobody is in it, the start is dropped). Segment changes also go to the sender's PVS; stops and hold releases go to every other player. Sync doesn't depend on the sender's own `gcal_thirdperson` or menu TPIK toggle. `local_only` tracks never send anything, and nothing is sent in singleplayer.
+When a track starts on a client and its animation doesn't set `thirdperson = false` or `local_only` (and it isn't on `legs`), GCAL tells the server, which relays the start to the players in the sender's PVS. If nobody is in it, or the start is rate-limited, the start is dropped, and if that track ID was already active for the sender, the server sends everyone else a stop for it. Segment changes also go to the sender's PVS (and are dropped when nobody is in it); stops and hold releases go to every other player, and a hold release is relayed at most once per start. Sync doesn't depend on the sender's own `gcal_thirdperson` or menu TPIK toggle. `local_only` tracks never send anything, and nothing is sent in singleplayer.
 
 A receiving client builds its own copy of the track and renders it on that player through the normal TPIK path when:
 
 - its `gcal_mp_tpik` is on (default 1; its own `gcal_thirdperson` doesn't matter);
 - the animation is registered there with a model, not `thirdperson = false` or `local_only`, enabled in its menu, with TPIK left on;
-- the sender isn't dormant and is within 2000 units. Starts for dormant or distant players are skipped, and rendering pauses while they are.
+- the sender is alive, isn't dormant and is within 2000 units. A start for a dormant or distant player is skipped and also removes any copy already playing on that track ID; rendering pauses while a sender is dormant or distant.
 
-Only the thirdperson pose and the prop clone are replicated: no firstperson, cambone, sounds or gun mode. Legacy VManip animations never sync.
+A received segment change is applied only when the receiver's model has that sequence and its copy is segmented and not already on its last segment. A copy plays at the receiver's own `gcal_playback_speed` and with the `speed` registered on the receiver. It also uses the receiver's TPIK options and the receiver's own [adjustments](#animation-adjustments) for that animation, so call `GCAL:RegisterTPIKOptions` from a shared file, or every client sees the animation differently. Copies are removed when the sender dies, leaves, or the receiver turns `gcal_mp_tpik` off.
+
+Only the thirdperson pose and the prop clone are replicated: no firstperson, cambone, sounds or gun mode. Legacy animations never sync.
 
 | Limit | Value |
 | :---- | :---- |
 | Remote tracks per player (receiver) | 4 (further starts are ignored) |
-| Remote track lifetime | 120 s, loops included |
+| Remote track lifetime | 120 s from when the receiver created it, loops included; not counted while waiting for the next segment or during the final blend-out of a segmented or looping copy (a plain copy ends when its cycle reaches 1) |
 | Waiting for the next segment | 30 s, then the remote track is dropped |
-| Track ID and animation name length | 1 to 96 characters |
-| Sync messages per sender (server) | bursts of 20, refilling 10 per second |
-| Track starts per sender (server) | bursts of 4, refilling 1 per second |
+| Track ID and animation name length | 1 to 96 bytes, checked by the server only (for a segment change, the sequence name) |
+| Starts and segment changes per sender (server) | bursts of 20, refilling 10 per second. Stops and hold releases aren't limited. |
+| Track starts per sender (server) | bursts of 4, refilling 1 per second. A start needs a token from both buckets; one rejected by the 20/10 bucket still uses a start token. |
 | Tracks the server remembers per sender | 8 (further new track IDs are rejected; a slot frees on stop or after 120 s) |
 
 ---
@@ -1090,22 +1139,26 @@ If your addon uses VManip it keeps working without changes. When you're ready, p
 - If a native (non-legacy) animation with the same name is already registered, `VManip:RegisterAnim` is ignored. A native port therefore wins over the old `vmanip/anims` file, as long as it registers first or re-registers later.
 - `lua/vmanip/anims/*.lua` from every addon is sent to clients with `AddCSLuaFile` and included on the client only, like VManip did. The folder is scanned again 0.1 s after `InitPostEntity`; `addon_name` defaults to the file name.
 - Registrations made before GCAL loads are held by `aaa_gcal_shim.lua` and imported once it does.
-- `VManip:PlayAnim(name)` plays on `legacy_left_arm`. Like VManip, a legacy animation refuses to start while its track is busy, in a vehicle, when dead, when the view entity isn't the player, without a weapon, with the `duel` hold type, during a TFA reload (`GetStatus() == 5`) or during a viewmodel reload (`ACT_VM_RELOAD` with cycle between 0 and 0.99). `VManipPreActCheck` can skip the two reload checks.
-- `VManip:QueueAnim` has its own queue slot (`VManip.QueuedAnim`), played when `legacy_left_arm` is free. It's dropped in thirdperson, on death, by an explicit stop, or when it can't play at all (missing model or sequence), and kept while start checks block it. GCAL leaves it alone when the real VManip has replaced the `VManip` global. `VManip:PlayAnim` returns the same reason as `GCAL:Play` as its second value.
+- `VManip:PlayAnim(name)` plays on `legacy_left_arm`. Like VManip, a legacy animation refuses to start while its track is busy, in a vehicle, when dead, when the view entity isn't the player, without a weapon, with the `duel` hold type, while the weapon [reports a reload](#reload-handling) (`GetStatus() == 5`) or during a viewmodel reload (`ACT_VM_RELOAD` with cycle between 0 and 0.99). `VManipPreActCheck` can skip the two reload checks.
+- `VManip:QueueAnim` has its own queue slot (`VManip.QueuedAnim`), played when `legacy_left_arm` is free. It's dropped in thirdperson or when the view entity isn't the player, on death, by an explicit stop ([`gcal_stop`](#commands) has an exception), by `VManip:QuitHolding(name)` naming it, and as soon as `VManip:PlayAnim` returns anything other than `"blocked"` (so also when it played, was disabled in the menu, or can't play at all); it's kept while start checks block it. GCAL leaves it alone when the real VManip has replaced the `VManip` global. `VManip:PlayAnim` returns the same reason as `GCAL:Play` as its second value.
 - The VManip globals (`VManip.VMGesture`, `VMCam`, `Cam_Ang`, `Cam_AngInt`, `CurGesture`, `CurGestureData`, `VMatrixlerp`, `Cycle`, `Attachment`, `HoldQuit`, `Segmented`, ...) and the old `vmatrixpeakinfo`, `VManip_modelname`, `vmanipholdtime` globals are synced from that track every frame and reset when it stops. `VManip()` is callable and `Entity:VManip(matrix)` exists, for MW Base.
-- Legacy flip handling targets the arm from the weapon's `ViewModelFlipDefault`, and `ViewModelFlipDefault ~= ViewModelFlip` mirrors the source model. Native tracks keep their registered hand and aren't remapped. Chen's patch behaviour for flipped viewmodels, player legs and TFA/ArcCW/MW Base is built into the compat layer and the strategies.
+- Legacy flip handling targets the arm from the weapon's `ViewModelFlipDefault`, and `ViewModelFlipDefault ~= ViewModelFlip` mirrors the gesture model. Native tracks keep their registered hand and aren't remapped. Chen's patch behaviour for flipped viewmodels, player legs and TFA/ArcCW/MW Base is built into the compat layer and the strategies.
 - `VMLegs:RegisterAnim(name, data)` registers `"legs_" .. name` on the `legs` track. It copies only `model`, `speed`, `forwardboost` (0), `upwardboost` (0) and `addon_name` / `addon`, and forces `sequence = name`, `thirdperson = false` and `cambone = false`.
-- `VMLegs:PlayAnim(name)` plays that animation and builds the player-legs model (your player model bonemerged to the animation, upper body hidden). It refuses while a legs animation is active or in thirdperson. `GCAL:Play("legs_" .. name, "legs")` is not equivalent: it plays the animation model without player legs. Keep using `VMLegs:PlayAnim` for legs.
+- `VMLegs:PlayAnim(name)` plays that animation and builds the player-legs model (your player model bonemerged to the animation, upper body hidden). It refuses while a legs animation is active or in thirdperson. `GCAL:Play("legs_" .. name, "legs")` is not equivalent: it plays the animation model without player legs. Keep using `VMLegs:PlayAnim` for legs. Unlike `VManip:PlayAnim`, it returns only `true` / `false`, without a reason.
+- `VManip.Anims`, `VMLegs.Anims` and `VManip.ActiveTracks` are the same tables as `GCAL.Anims` and `GCAL.ActiveTracks`, so old code that iterates them also sees native animations, other tracks and `legs_` entries.
+- `VManip:PlayAnim(name)` always plays on `legacy_left_arm`, even when `name` is now a native animation. After you port only the registration, old `PlayAnim` calls still put it on the legacy track (with the legacy reload block and globals sync, but not the legacy start checks), and `GCAL:IsTrackActive("left_arm")` stays false. Port the calls too.
 
 ### API mapping
 
-`t` is the track ID: `"left_arm"` (or your own track) for native animations, `"legacy_left_arm"` for animations still registered through VManip.
+`t` is the track ID: `"left_arm"` (or your own track) for native animations, `"legacy_left_arm"` for legacy animations.
 
 | VManip / VMLegs | GCAL native |
 | :-------------- | :---------- |
 | `VManip:RegisterAnim(name, data)` | `GCAL:RegisterSecondHandAnim(name, data)` with an explicit `sequence` |
 | `VManip:PlayAnim(name)` | `GCAL:Play(name)` |
-| `VManip:IsActive()` | `GCAL:IsTrackActive(t)` (for the blend < 1 check, `GCAL:IsTrackActive(t) and GCAL:GetLerp(t) < 1`) |
+| `VManip:IsActive()` | `GCAL:IsTrackActive(t)` (for the original VManip's blend < 1 check, `GCAL:IsTrackActive(t) and GCAL:GetLerp(t) < 1`, or `GCAL:IsLegacyBlendActive()` for `legacy_left_arm`) |
+| `VMLegs:IsActive()` | `GCAL:IsTrackActive("legs")` |
+| `VMLegs:GetAnim(name)` | `GCAL:GetAnim("legs_" .. name)` |
 | `VManip:IsValid()` | `GCAL:IsTrackActive(t)` |
 | `VManip:Remove()`, `VManip:Reset()` (`.` or `:` both work) | `GCAL:StopTrack(t)` (also drops the queued animation) |
 | `VMLegs:Remove()`, `VMLegs:Reset()` | `GCAL:StopTrack("legs")` |
@@ -1124,7 +1177,9 @@ If your addon uses VManip it keeps working without changes. When you're ready, p
 | `VManipPostPlayAnim` | `GCALTrackStarted` (fires at start, not when the blend begins) |
 | `VManipRemove` | `GCALTrackStopped` |
 | `VManipSegmentFinish`, `VManipPrePlaySegment`, `VManipPlaySegment` | `GCALSegmentFinish`, `GCALPrePlaySegment`, `GCALPlaySegment` (track ID first) |
-| `VManipPreHoldQuit`, `VManipHoldQuit` | `GCALPreHoldQuit`, `GCALHoldQuit` |
+| `VManipPreHoldQuit`, `VManipHoldQuit` | `GCALPreHoldQuit`, `GCALHoldQuit` (track ID first). `VManip:QuitHolding` fires `GCALHoldQuit` but not `GCALPreHoldQuit`. |
+| `VManipPreRemove` | No native equivalent. `GCALTrackStopped` fires after the track is gone. |
+| `VManip_StopHold` net message from the server | No native server call; keep the net message to release a hold from the server. |
 | `VManipPrePlayAnim` | Unchanged; it fires for native animations too |
 | `VManip_SimplePlay` net message from the server | Server `GCAL:Play(name, t, recipients)` |
 | `VMLegs:PlayAnim(name)` | Keep it; no native call builds the player legs |
@@ -1136,7 +1191,7 @@ If your addon uses VManip it keeps working without changes. When you're ready, p
 -- VManip
 VManip:RegisterAnim("myaddon_grab", { model = "c_vmanip_grab.mdl", lerp_peak = 0.5 })
 VManip:PlayAnim("myaddon_grab")
-local gesture = VManip.VMGesture
+local gestureModel = VManip.VMGesture
 local lerp = VManip.VMatrixlerp
 
 -- GCAL
@@ -1146,7 +1201,7 @@ GCAL:RegisterSecondHandAnim("myaddon_grab", {
     lerp_peak = 0.5
 })
 GCAL:Play("myaddon_grab")
-local gesture = GCAL:GetGestureModel("left_arm")
+local gestureModel = GCAL:GetGestureModel("left_arm")
 local lerp = GCAL:GetLerp("left_arm")
 
 -- Optional, now possible: thirdperson tuning
@@ -1186,8 +1241,8 @@ After porting:
 - a header with the number of registered animations and active tracks;
 - the weapon line: class, matched strategy (`default` when none), and `flipped` in legacy flip mode;
 - the global toggles row, for example `on: tpik cambone muted speed x1.50`;
-- per track: track ID, animation and `[gcal]` / `[legacy]`; the model; the resolved sequence (red when not found, or pose-only); the TPIK sequence row when it differs; cycle and blend bars with phase (`in`, `out`, `hold`, `loop`, `segment`) and weight; bones moved, sounds played, segment, hold and gun mode; flags such as `tpik`, `cambone`, `locktoply`, `assurepos`, `no-interrupt`, `prevent-quit`, `blocks <scope>` and `queued: <name>`;
-- recent events: the last 8 events from the past 12 seconds, colour-coded (failures, warnings, deprecations). Add your own with `GCAL:AddDebugEvent(text, color)`.
+- per track: track ID, animation and `[gcal]` / `[legacy]`; the model; the resolved sequence (red `<not found>`, or `<pose only, model has no sequences>` for a pose-only legacy model); the TPIK sequence row when it differs; cycle and blend bars with phase (`in`, `out`, `hold`, `loop`, `segment`) and weight; bones moved, sounds played, segment, hold and gun mode; flags such as `tpik`, `cambone`, `locktoply`, `assurepos`, `no-interrupt`, `prevent-quit`, `blocks <scope>` and `queued: <name>`;
+- recent events: the last 8 events from the past 12 seconds, failures in red, warnings and deprecations in orange. Add your own with `GCAL:AddDebugEvent(text, color)`.
 
 GCAL also listens for unhandled Lua errors from its own files and from known conflicting addons. It prints a short `[GCAL]` summary with the first Lua frames and, on the client, one notification at most every 5 seconds; full details stay in the console.
 
@@ -1199,7 +1254,7 @@ All commands are clientside (`gcal_menu_open` on the server only prints a hint).
 | :------ | :---------- |
 | `gcal_list_anims` | Lists registered animations with their default track. |
 | `gcal_play <animation> [track]` | Plays a registered animation. Refuses animations disabled in the menu. Autocompletes names. |
-| `gcal_stop [track]` | Stops one track, or every track; also drops their queued animations. |
+| `gcal_stop [track]` | Stops one track and drops its queued animation, or stops every track and clears `GCAL.QueuedAnims`. Without a track, `VManip.QueuedAnim` is only cleared if `legacy_left_arm` was playing. |
 | `gcal_debug_sequences <animation>` | Lists the model's sequences, checks the one the animation uses (`sequence` or its name), warns about zero-sequence models and suggests case fixes. Autocompletes names. |
 | `gcal_debug_sequences <model.mdl> [sequence]` | Same for any model, without registering an animation. |
 | `gcal_debug_track [track]` | Dumps a track: state, TPIK info, weapon strategy, flip state, arm target entity, matched bones and source/target deltas. Defaults to `legacy_left_arm`; native animations play on `left_arm` (or their own track), so pass it. |
@@ -1213,16 +1268,16 @@ If an animation does not play:
 - Run `gcal_debug_sequences <animation>` and confirm the model exposes the sequence you expect.
 - Check whether the player disabled it in the menu (`GCALAnimSuppressed`) or a weapon-base strategy blocks it (reloading).
 - If the track is held by a `can_interrupt = false` animation, the new one was queued.
-- Legacy animations refuse to start while `legacy_left_arm` is busy (see [11](#11-migrating-from-vmanip-and-vmlegs)).
+- Legacy animations refuse to start while `legacy_left_arm` is busy, and in the other cases listed under [start checks](#what-the-shim-does).
 - After porting, a native registration replaces a legacy one with the same name, and later `VManip:RegisterAnim` calls for that name are ignored. If the legacy version still plays (`[legacy]` on the HUD), the names don't match exactly.
 - Enable `gcal_debug 1` and read the recent events.
 
 If the hand does not move:
 
-- Confirm the source model contains the source bones GCAL reads and the viewmodel or hands contain the target bones (the HUD's `bones` count).
+- Confirm the model contains the source bones GCAL reads and the viewmodel or hands contain the target bones (the HUD's `bones` count).
 - Try explicit `hand`, `source_hand`, `bones` or `source_bones` values instead of relying on defaults.
-- Use `gcal_debug_track <track>` to inspect the weapon-base strategy, arm target entity and matched bones.
-- A weapon with `GetStatus() == 5` (TFA reloading) gets no arm bones.
+- Use `gcal_debug_track <track>` to inspect the weapon-base strategy, target entity and matched bones.
+- A weapon that [reports a reload](#reload-handling) gets no arm bones.
 
 If the timing is off:
 
@@ -1232,7 +1287,7 @@ If the timing is off:
 
 If thirdperson looks wrong:
 
-- Verify firstperson first. TPIK uses the same source animation.
+- Verify firstperson first. TPIK reads the same animation.
 - Add a TPIK `sequence` if the firstperson sequence is a poor thirdperson pose.
 - Tune `target_radius`, `smoothing`, `offset_x/y/z`, `model_offset` and `clone_offset_x/y/z`, or use the menu's per-animation TPIK sliders.
 - Compare `ik = false` / `gcal_tpik_ik 0` with the IK solve; `gcal_debug_track` shows `thirdperson mode` (`ik`, `ik+direct` or `direct`).
@@ -1249,14 +1304,14 @@ All convars are clientside and saved (`FCVAR_ARCHIVE`, not userinfo). The Lua ha
 | Convar | Default | Lua handle | Description |
 | :----- | :------ | :--------- | :---------- |
 | `gcal_debug` | 0 | `GCAL.Debug` | Debug HUD and console logging. |
-| `gcal_thirdperson` | 1 | `GCAL.ThirdPerson` | Project GCAL tracks onto the local player in thirdperson. Checked when a track starts (turning it on doesn't affect running tracks) and every frame. |
+| `gcal_thirdperson` | 1 | `GCAL.ThirdPerson` | Project GCAL tracks onto the local player in thirdperson. See [7](#7-thirdperson-tpik) for when it's checked. |
 | `gcal_mp_tpik` | 1 | `GCAL.MPEnabled` | Receive and render other players' TPIK animations. |
 | `gcal_cambone` | 1 | `GCAL.CamBone` | Camera bone for all animations. |
 | `gcal_playback_speed` | 1 | `GCAL.PlaybackSpeed` | Global cycle speed multiplier (menu slider 0.1 to 3). |
 | `gcal_mute_sounds` | 0 | `GCAL.MuteSounds` | Mutes animation sounds. |
 | `gcal_sound_pitch` | 100 | `GCAL.SoundPitch` | Animation sound pitch (menu presets 75, 100, 140). |
-| `gcal_anim_offset_x/y/z` | 0 | `GCAL.AnimationOffsetX/Y/Z` | Firstperson forward / right / up offset of the source model (menu -20 to 20). |
-| `gcal_anim_angle_p/y/r` | 0 | `GCAL.AnimationAngleP/Y/R` | Firstperson angle offset of the source model (menu -45 to 45). |
+| `gcal_anim_offset_x/y/z` | 0 | `GCAL.AnimationOffsetX/Y/Z` | Firstperson forward / right / up offset of the gesture model (menu -20 to 20). |
+| `gcal_anim_angle_p/y/r` | 0 | `GCAL.AnimationAngleP/Y/R` | Firstperson angle offset of the gesture model (menu -45 to 45). |
 | `gcal_tpik_ik` | 1 | `GCAL.TPIKUseIK` | Two-bone IK for thirdperson arms. 0 uses the direct bone copy for every animation. |
 | `gcal_tpik_offset_x/y/z` | 0 | `GCAL.TPIKOffsetX/Y/Z` | Thirdperson offset, applied after the clamp (menu -20 to 20). |
 | `gcal_tpik_angle_p/y/r` | 0 | `GCAL.TPIKAngleP/Y/R` | Added to the IK hand's angles, or to every directly copied bone's angles (menu -45 to 45). |
@@ -1276,7 +1331,7 @@ All convars are clientside and saved (`FCVAR_ARCHIVE`, not userinfo). The Lua ha
 
 GCAL has optional support for the [wOS] DynaBase Dynamic Animation Manager. DynaBase doesn't need to be installed: sources are queued and only registered when `wOS.DynaBase` and `WOS_DYNABASE` exist.
 
-DynaBase mounts are player-model animation sources, not GCAL's firstperson arm gestures. Use them when your addon also ships player animation mount models that should appear in DynaBase's animation manager. Call these from a shared file so both realms know the source.
+DynaBase mounts are player-model animation sources, not GCAL's firstperson arm animations. Use them when your addon also ships player animation mount models that should appear in DynaBase's animation manager. Call these from a shared file so both realms know the source.
 
 | Function | Realm | Returns |
 | :------- | :---- | :------ |
@@ -1286,11 +1341,11 @@ DynaBase mounts are player-model animation sources, not GCAL's firstperson arm g
 
 | `data` key | Description |
 | :--------- | :---------- |
-| `name` (or `Name`) | **Required.** Source name shown in DynaBase. Re-registering a name replaces the queued source until DynaBase has registered it. |
+| `name` (or `Name`) | **Required.** Source name shown in DynaBase. Re-registering a name always replaces the stored source. Once DynaBase has registered it, the new name and type aren't sent to DynaBase again, but new model paths are still used when DynaBase loads animations. |
 | `type` (or `Type`) | DynaBase source type. Defaults to `WOS_DYNABASE.REANIMATION`. |
-| `male`, `female`, `zombie` | Mount model per gender: a path, or a list of paths. Capitalized keys work too. |
+| `male`, `female`, `zombie` | Mount model per gender: a path, or a list of paths. Capitalized keys work too. GCAL includes every path in a list, but passes the list itself to DynaBase's `RegisterSource`. |
 | `shared` | Used for every gender that has no own entry. |
-| `models` | `{ [WOS_DYNABASE.MALE] = path, ... }` keyed by DynaBase's gender constants; wins over the keys above when loading. |
+| `models` (or `Models`) | `{ [WOS_DYNABASE.MALE] = path, ... }` keyed by DynaBase's gender constants; wins over the keys above when loading. |
 
 ```lua
 GCAL:RegisterDynaBaseSource({
@@ -1325,12 +1380,13 @@ Use `GCAL:IsDynaBaseAvailable()` to branch when DynaBase is installed.
 If your addon is incompatible with GCAL, register its Workshop ID clientside so GCAL warns players who mount both:
 
 ```lua
-if CLIENT then
+-- lua/autorun/client/myaddon_gcal_conflict.lua
+if GCAL and GCAL.RegisterConflictingWorkshopAddon then
     GCAL:RegisterConflictingWorkshopAddon("1234567890", "My Addon")
 end
 ```
 
-`GCAL:RegisterConflictingWorkshopAddon(workshopID, label)` (client) takes the Steam Workshop item ID (string or number) and the name shown in GCAL's warning (default `"Workshop addon <id>"`); an empty ID is ignored. GCAL checks mounted Workshop addons one second after it loads, so register at load time (from autorun), not from a later hook. It also detects the legacy `autorun/client/cl_vmanip.lua` file, and uses the list to attribute Lua errors. Built in: VManip (Base), Chen's VManip Patch, VManip (Base) Remix 2024, VManip (Fix_and_function), Vmanip Base with knockdown, Vmanip +, Vmanip (Lite), Chuck's Weaponry 2.0 and VManip Legs Fix. Players can turn the popup off with `gcal_conflict_popup 0`.
+`GCAL:RegisterConflictingWorkshopAddon(workshopID, label)` (client) takes the Steam Workshop item ID (string or number) and the name shown in GCAL's warning (default `"Workshop addon <id>"`); an empty ID is ignored. GCAL checks mounted Workshop addons one second after it loads, so register at load time, not from a later hook. Use a file in `lua/autorun/client/`: the function only exists once GCAL has loaded, and the shim doesn't stub it, so a shared autorun file that runs before GCAL would call nil ([Load order and realm](#load-order-and-realm)). It also detects the legacy `autorun/client/cl_vmanip.lua` file, and uses the list to attribute Lua errors. Built in: VManip (Base), Chen's VManip Patch, VManip (Base) Remix 2024, VManip (Fix_and_function), Vmanip Base with knockdown, Vmanip +, Vmanip (Lite), Chuck's Weaponry 2.0 and VManip Legs Fix. Players can turn the popup off with `gcal_conflict_popup 0`.
 
 ---
 
@@ -1355,7 +1411,7 @@ Registering with any of these still works. GCAL prints one `[GCAL] Deprecated:` 
 | `bonegroup` | `bone_group` (or `hand`) |
 | `thirdperson_model`, `thirdperson_model_bone`, `thirdperson_model_max_distance`, `thirdperson_hide_materials`, `thirdperson_keep_materials`, `thirdperson_target_radius`, `thirdperson_smoothing` | The same key without the prefix, in `GCAL:RegisterTPIKOptions`. Moved there automatically; options already registered for the animation win. |
 
-`sound_volume` used to double as the sound level (default 75). It is now a 0-1 volume; values above 1 warn and are used as `sound_level`.
+`sound_volume` used to double as the sound level (default 75). It is now a 0-1 volume; see [`sound_volume`](#field-reference) for how old values above 1 are handled.
 
 **Removed** (ignored and stripped from the data; do this instead):
 
@@ -1367,7 +1423,7 @@ Registering with any of these still works. GCAL prints one `[GCAL] Deprecated:` 
 | `screen_shake` (`screenshake`) | Call `util.ScreenShake` from `on_start`. |
 | `blend_mode` (`blendmode`) | None. Only `"normal"` was ever implemented. |
 | `disable_pred` | None. It never had an effect. |
-| `viewmodel_fov` (`vm_fov`, `fov`) | Change the FOV from your own `CalcView` hook, scaled by `1 - GCAL:GetLerp(trackID)`. |
+| `viewmodel_fov` (`vm_fov`, `fov`) | Change the FOV from your own `CalcView` hook while `GCAL:IsTrackActive(trackID)`, scaled by `1 - GCAL:GetLerp(trackID)` (`GetLerp` returns 0 when inactive, which would mean full effect). |
 | `viewmodel_offset` (`vm_offset`) | Offset the viewmodel from your own `CalcViewModelView` hook. |
 
 Because removed names are stripped, don't use `condition` or `fov` as custom fields of your own on animation data.
@@ -1399,19 +1455,19 @@ Every public `GCAL` function, by realm. Methods use `:`; `GCAL.Lerp.*`, `GCAL.Ge
 | `Play(name, trackID, recipients)`, `StopTrack(trackID, recipients)`, `StopAllTracks(recipients)` | server | [10](#10-multiplayer-and-networking) |
 | `PlayHand`, `PlaySecondHand` | shared | [4](#4-playback-and-tracks) |
 | `QueueAnim`, `QuitHolding`, `PlaySegment` | client | [4](#4-playback-and-tracks) |
-| `GetAnim`, `GetAnimationNames`, `GetTrack`, `GetActiveTrackIDs`, `IsTrackActive`, `GetCurrentAnim`, `GetCycle`, `SetCycle`, `GetLerp`, `IsLooping`, `GetTrackDuration`, `IsSegmented`, `GetCurrentSegment`, `GetSegmentCount`, `IsPreventQuit`, `IsCodeBlocked`, `GetCodeBlockers`, `GetGestureModel`, `GetCamModel`, `GetTPIKModel`, `GetAllGestureModels` | shared | [5](#5-runtime-query-api) |
+| `GetAnim`, `GetAnimationNames`, `GetTrack`, `GetActiveTrackIDs`, `IsTrackActive`, `GetCurrentAnim`, `GetCycle`, `SetCycle`, `GetLerp`, `IsLooping`, `GetTrackDuration`, `IsSegmented`, `GetCurrentSegment`, `GetSegmentCount`, `IsPreventQuit`, `IsCodeBlocked`, `GetCodeBlockers`, `GetGestureModel`, `GetCamModel`, `GetTPIKModel`, `GetAllGestureModels`, `IsLegacyBlendActive` | shared | [5](#5-runtime-query-api) |
 | `GetGunMode`, `IsThirdPersonEnabled`, `IsAnimEnabled`, `IsAnimSuppressed`, `IsAnimTPIKEnabled`, `GetAnimSoundOverride` | client | [5](#5-runtime-query-api) |
 | `GetAnimationAdjustmentValue`, `SetAnimationAdjustmentValue`, `ClearAnimationAdjustment`, `GetAnimationAdjustment`, `ApplyAnimationAdjustment`, `GetTPIKAdjustment`, `GetTPIKOptionAdd`, `AnimationAdjustmentCookieKey` | client | [5](#animation-adjustments) |
 | `RegisterCamBoneHandler`, `RemoveCamBoneHandler`, `ComputeCamBoneView` | shared | [8](#8-camera-bone-cambone) |
 | `RegisterWeaponBaseStrategy`, `GetWeaponBaseStrategy`, `GetThirdPersonRenderMethod`, `BuildWeaponRenderContext`, `ResolveArmTarget`, `FindArmTarget` | client | [9](#9-weapon-base-strategies), [5](#advanced) |
 | `WarnDeprecated`, `AddDebugEvent` | shared | [5](#advanced) |
 | `GCAL.Lerp.<Name>`, `GCAL.Lerp.Get` | shared | [3](#3-registering-animations) |
-| `GCAL.GetTrackBlendFactor`, `GCAL.Menu.OpenFrame`, `GCAL.Menu.Refresh` | client | [5](#advanced) |
+| `GCAL.GetTrackBlendFactor`, `GCAL.Menu.OpenFrame`, `GCAL.Menu.Refresh`, `GCAL.Menu.RefreshLists`, `GCAL.Menu.RefreshActions` | client | [5](#advanced) |
 | `RegisterDynaBaseSource`, `RegisterDynaBaseMount`, `IsDynaBaseAvailable` | shared | [14](#dynabase) |
 | `RegisterConflictingWorkshopAddon` | client | [14](#registering-conflicting-workshop-addons) |
 
-Tables you may read: `GCAL.Anims`, `GCAL.ActiveTracks`, `GCAL.QueuedAnims`, `GCAL.TPIKOptions`, `GCAL.GROUPS`, `GCAL.WeaponBaseStrategies`, `GCAL.CamBoneHandlers`, `GCAL.ImportedFiles` (imported `vmanip/anims` paths), `GCAL.DebugEvents`, `GCAL.MPRemoteTracks` (client, `{ [ply] = { [trackID] = track } }`). Everything else on `GCAL` (`MPInternal`, `InstallTPIK`, `Legs`, `DynaBase`, `CurrentRegistrationSource`, ...) is internal and may change.
+Tables you may read: `GCAL.Anims`, `GCAL.ActiveTracks`, `GCAL.QueuedAnims`, `GCAL.TPIKOptions`, `GCAL.GROUPS`, `GCAL.WeaponBaseStrategies` (client), `GCAL.CamBoneHandlers`, `GCAL.ImportedFiles` (imported `vmanip/anims` paths), `GCAL.DebugEvents`, `GCAL.MPRemoteTracks` (client, `{ [ply] = { [trackID] = track } }`). Everything else on `GCAL` (`MPInternal`, `InstallTPIK`, `Legs`, `DynaBase`, `CurrentRegistrationSource`, `InvalidateAdjustmentCache`, `VManipPlayAnim`, `CamBoneHandlerOrder`, `AnimationAdjustments`, `InternalThirdPersonEnabled`, the other `GCAL.Menu` functions and helpers, ...) is internal and may change.
 
 ---
 
-If you're seeking help, please use the discussions on addon page, Happy coding! :3
+If you're seeking help, please use the discussions on the addon page. Happy coding! :3
