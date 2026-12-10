@@ -623,7 +623,7 @@ Every getter is safe to call when the track isn't active, so you can poll from `
 | `GCAL:IsAnimTPIKEnabled(name)` | client | Whether the player left TPIK on for the animation. |
 | `GCAL:GetAnimSoundOverride(name)` | client | Custom sound path set in the menu, or nil. |
 | `GCAL:GetWeaponBaseStrategy(ply, weapon)` | client | Matching strategy table, or nil. |
-| `GCAL:GetThirdPersonRenderMethod(ply, weapon, strategy)` | client | `"arc9_tpik"`, `"normal"`, or whatever a strategy's `thirdPersonMethod` returned. |
+| `GCAL:GetThirdPersonRenderMethod(ply, weapon, strategy)` | client | `"arc9_tpik"`, `"mwb_tpik"`, `"normal"`, or whatever a strategy's `thirdPersonMethod` returned. |
 | `GCAL:IsDynaBaseAvailable()` | shared | Whether DynaBase is installed. |
 
 ### The track table
@@ -718,6 +718,7 @@ Every hook GCAL fires runs on the client. Return nothing unless the table says a
 | `GCALSegmentFinish` | `trackID, animName, segment, lastSegment, segmentCount` | A segment reached the end of its cycle. Also fires for the registered sequence, with `segment = nil` ([Segments](#segments)). |
 | `GCALPrePlaySegment` | `trackID, animName, sequence, lastSegment` | `GCAL:PlaySegment`, also when called by `VManip:PlaySegment` (after `VManipPrePlaySegment`). Return `false` to block. |
 | `GCALPlaySegment` | `trackID, animName, sequence, lastSegment` | After a segment starts (before `VManipPlaySegment` when called by `VManip:PlaySegment`). |
+| `GCALMWBTPIKPostSolve` | `weapon, ply` | Client only. Right after MWB TPIK solved a player, for any player ([MWB TPIK](#mwb-tpik)). |
 
 ### VManip-compatible hooks GCAL fires
 
@@ -766,6 +767,7 @@ Useful when debugging conflicts. Don't remove these unless you replace what they
 | `PrePlayerDraw` / `PostPlayerDraw` | `GCAL_RenderThirdPerson` / `GCAL_RenderThirdPersonModels` | client | Local TPIK and prop clone. |
 | `PrePlayerDraw` / `PostPlayerDraw` | `GCAL_MP_RenderThirdPerson` / `GCAL_MP_RenderThirdPersonModels` | client | Other players' TPIK and prop clones. |
 | `ARC9_TPIK_PostSolve` | `GCAL_RenderARC9ThirdPerson` | client | Local TPIK on top of ARC9's. |
+| `GCALMWBTPIKPostSolve` | `GCAL_RenderMWBThirdPerson` / `GCAL_MP_RenderMWBThirdPerson` | client | Local / other players' TPIK on top of MWB TPIK's. |
 | `StartCommand` / `TFA_PreReload` | `GCAL_VManipPreventReload` / `GCAL_VManipPreventTFAReload` | client | Block reloads while a legacy animation is visible ([Reload handling](#reload-handling)). |
 | `HUDPaint` | `GCAL_DebugHUD` | client | Debug HUD ([12](#12-debugging)). |
 | `GCALTrackStarted`, `GCALTrackStopped`, `GCALHoldQuit`, `GCALPlaySegment` | `GCAL_MP_Announce` | client | Sends your tracks to the server for [thirdperson sync](#thirdperson-sync). Removing these silently breaks sync. |
@@ -889,7 +891,13 @@ GCAL:RegisterTPIKOptions("myaddon_tablet", {
 
 ### ARC9
 
-On ARC9 weapons with native TPIK available (`ARC9.TPIK.NativeExtensionPoints` and `ARC9.TPIK.GetIKTargets` exist, `arc9_tpik` is on or doesn't exist, and neither `weapon.NoTPIK`, `ARC9.NoTPIK` nor the processed `NoTPIK` value is set), the render method is `arc9_tpik`: GCAL waits for ARC9's `ARC9_TPIK_PostSolve` hook and overlays its tracks on ARC9's pose. Everywhere else, including ARC9 weapons without native TPIK, the method is `normal`: GCAL's own pass in `PrePlayerDraw`. A strategy chooses the method with `thirdPersonMethod` ([9](#9-weapon-base-strategies)). The method only applies to the local player; other players' tracks always use GCAL's own pass.
+On ARC9 weapons with native TPIK available (`ARC9.TPIK.NativeExtensionPoints` and `ARC9.TPIK.GetIKTargets` exist, `arc9_tpik` is on or doesn't exist, and neither `weapon.NoTPIK`, `ARC9.NoTPIK` nor the processed `NoTPIK` value is set), the render method is `arc9_tpik`: GCAL waits for ARC9's `ARC9_TPIK_PostSolve` hook and overlays its tracks on ARC9's pose. Everywhere else, including ARC9 weapons without native TPIK, the method is `normal`: GCAL's own pass in `PrePlayerDraw`. A strategy chooses the method with `thirdPersonMethod` ([9](#9-weapon-base-strategies)). `arc9_tpik` only applies to the local player; other players' tracks on ARC9 weapons use GCAL's own pass.
+
+### MWB TPIK
+
+On MW Base weapons with [MWB] Third Person Inverse Kinematics installed, the render method is `mwb_tpik` whenever `MWBTPIK.ShouldRun(ply, weapon)` is true, for the local player and for other players. MWB TPIK keeps the gun in the player's hands and GCAL overlays its tracks on MWB TPIK's pose, like `arc9_tpik`. Otherwise the method is `normal`.
+
+MWB TPIK turns itself off while GCAL has a thirdperson track, so the first time the `mwbase` strategy picks a method GCAL wraps `MWBTPIK.IsBlocked` to hide `GCAL.IsThirdPersonEnabled` for the length of the call (which turns that check off), and wraps `MWBTPIK.Solve` to fire [`GCALMWBTPIKPostSolve`](#gcal-hooks) after every solve. Both are redone after a Lua refresh of MWB TPIK. GCAL's pass for that player then always runs after MWB TPIK's, whatever the method, so GCAL's arms win and the two never fight over the same bones.
 
 ### Global tuning
 
@@ -990,7 +998,7 @@ Special weapon-base behaviour lives in clientside strategies instead of one-off 
 | `tfa` | `weapon.IsTFAWeapon` | Owner's viewmodel. |
 | `arccw` | `weapon.ArcCW` | Owner's viewmodel. Blocks every GCAL animation while `GetNWBool("reloading")`. Legacy reload checks are skipped while the crosshair is drawn or the viewmodel cycle is past 0.99. |
 | `arc9` | `weapon.ARC9`, `weapon.ARC9Weapon`, `Base == "arc9_base"`, or `DoTPIK` + `GetWM` functions | Owner's viewmodel. Blocks animations while `GetReloading()`. Thirdperson method `arc9_tpik` when available ([7](#7-thirdperson-tpik)). |
-| `mwbase` | valid `weapon.m_ViewModel` | Renders against `weapon.m_ViewModel`. Blocks animations while `GetIsReloading()`. |
+| `mwbase` | valid `weapon.m_ViewModel`, or a weapon based on `mg_base` | Renders against `weapon.m_ViewModel` when it exists (older MW Base). Blocks animations while `GetIsReloading()` or `HasFlag("Reloading")`. Thirdperson method `mwb_tpik` when MWB TPIK runs ([7](#mwb-tpik)). |
 
 For every strategy the arm target is the viewmodel when it has any target bone, otherwise the hands entity (`GCAL:FindArmTarget`), unless the strategy sets `resolveArmTarget`. Reloads get extra handling for every weapon, strategy or not ([Reload handling](#reload-handling)).
 
@@ -1031,7 +1039,7 @@ end
 | `resolveArmTarget(ply, weapon, vm, handsEnt, targetBones, context)` | Per track, per frame (cached per bone list for the frame). | Entity to write arm bones to (invalid falls back to `FindArmTarget`). |
 | `prePlayAnim(ply, weapon, animName, strategy)` | Every `GCAL:Play` that reaches [`VManipPrePlayAnim`](#vmanip-compatible-hooks-gcal-fires), through that hook, with the local player's active weapon. | `false` blocks the animation, native and legacy alike. |
 | `preActCheck(ply, weapon, animName, vm, strategy)` | Legacy animations only, through `VManipPreActCheck`. | `true` skips the reload checks. |
-| `thirdPersonMethod(ply, weapon, strategy)` | Thirdperson rendering. | `"arc9_tpik"` or `"normal"`. Any other value renders like `"normal"`. Only return `"arc9_tpik"` when ARC9 actually fires `ARC9_TPIK_PostSolve` for that weapon, or nothing renders. |
+| `thirdPersonMethod(ply, weapon, strategy)` | Thirdperson rendering. | `"arc9_tpik"`, `"mwb_tpik"` or `"normal"`. Any other value renders like `"normal"`. Only return `"arc9_tpik"` when ARC9 actually fires `ARC9_TPIK_PostSolve` for that weapon, and `"mwb_tpik"` when `GCALMWBTPIKPostSolve` fires for it, or nothing renders. |
 
 Omit callbacks you don't need. The built-ins also define `resolveLegsViewModel`, but it is only reachable through a `VManipLegsVMEntity` hook that GCAL itself never runs, so legs don't use strategies. Registering a strategy resets the detection cache, so a replaced strategy applies at once.
 

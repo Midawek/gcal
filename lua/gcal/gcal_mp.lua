@@ -316,9 +316,7 @@ local function CanRender(ply)
     return true
 end
 
-hook.Add("PrePlayerDraw", "GCAL_MP_RenderThirdPerson", function(ply)
-    if not CanRender(ply) then return end
-
+local function RenderRemoteTracks(ply, weapon, hosted)
     local I = GCAL.MPInternal
     if not I then return end
 
@@ -330,12 +328,11 @@ hook.Add("PrePlayerDraw", "GCAL_MP_RenderThirdPerson", function(ply)
 
     local baseMatrices
     if needsSolve then
-        ply:InvalidateBoneCache()
+        if not hosted then ply:InvalidateBoneCache() end
         ply:SetupBones()
         baseMatrices = I.CollectTPIKBaseMatrices(ply, remoteTracks[ply])
     end
 
-    local weapon = ply:GetActiveWeapon()
     for _, track in pairs(remoteTracks[ply]) do
         if track.thirdpersonSolveFrame == frame then
             I.ApplyCachedThirdPersonBones(track, ply)
@@ -343,6 +340,21 @@ hook.Add("PrePlayerDraw", "GCAL_MP_RenderThirdPerson", function(ply)
             I.ApplyThirdPersonBones(track, ply, weapon, baseMatrices)
         end
     end
+end
+
+hook.Add("PrePlayerDraw", "GCAL_MP_RenderThirdPerson", function(ply)
+    if not CanRender(ply) then return end
+
+    local weapon = ply:GetActiveWeapon()
+    if GCAL:GetThirdPersonRenderMethod(ply, weapon) == "mwb_tpik" then return end
+
+    RenderRemoteTracks(ply, weapon, false)
+end)
+
+hook.Add("GCALMWBTPIKPostSolve", "GCAL_MP_RenderMWBThirdPerson", function(weapon, ply)
+    if not CanRender(ply) then return end
+
+    RenderRemoteTracks(ply, weapon, GCAL:GetThirdPersonRenderMethod(ply, weapon) == "mwb_tpik")
 end)
 
 hook.Add("PostPlayerDraw", "GCAL_MP_RenderThirdPersonModels", function(ply)

@@ -2816,7 +2816,7 @@ if CLIENT then
         local weapon = IsValid(forcedWeapon) and forcedWeapon or ply:GetActiveWeapon()
         local strategy = GCAL:GetWeaponBaseStrategy(ply, weapon)
         local method = methodOverride or GCAL:GetThirdPersonRenderMethod(ply, weapon, strategy)
-        local hostedByWeaponTPIK = method == "arc9_tpik"
+        local hostedByWeaponTPIK = method == "arc9_tpik" or method == "mwb_tpik"
         if hostedByWeaponTPIK and not methodOverride then return end
 
         UpdateTracksForFrame()
@@ -2836,10 +2836,8 @@ if CLIENT then
 
         local renderContext
         if needsSolve then
-            if not hostedByWeaponTPIK then
-                ply:InvalidateBoneCache()
-                ply:SetupBones()
-            end
+            if not hostedByWeaponTPIK then ply:InvalidateBoneCache() end
+            ply:SetupBones()
 
             renderContext = thirdPersonRenderContext
             CollectTPIKBaseMatrices(ply, GCAL.ActiveTracks, renderContext.thirdpersonBaseMatrices)
@@ -2923,6 +2921,12 @@ if CLIENT then
         if GCAL:GetThirdPersonRenderMethod(ply, weapon, strategy) ~= "arc9_tpik" then return end
 
         RenderThirdPersonTracks(ply, "arc9_tpik", weapon)
+    end)
+
+    hook.Add("GCALMWBTPIKPostSolve", "GCAL_RenderMWBThirdPerson", function(weapon, ply)
+        if next(GCAL.ActiveTracks) == nil or ply ~= LocalPlayer() then return end
+
+        RenderThirdPersonTracks(ply, GCAL:GetThirdPersonRenderMethod(ply, weapon), weapon)
     end)
 
     hook.Add("PostPlayerDraw", "GCAL_RenderThirdPersonModels", function(ply)

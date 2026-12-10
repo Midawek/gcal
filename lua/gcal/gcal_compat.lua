@@ -509,9 +509,43 @@ if CLIENT then
         end
     })
 
+    GCAL.MWBTPIKWrappers = GCAL.MWBTPIKWrappers or {}
+    local mwbWrappers = GCAL.MWBTPIKWrappers
+
+    local function InstallMWBTPIKHost()
+        if not MWBTPIK or not isfunction(MWBTPIK.Solve) or not isfunction(MWBTPIK.IsBlocked) then return false end
+        if MWBTPIK.Solve == mwbWrappers.solve and MWBTPIK.IsBlocked == mwbWrappers.isBlocked then return true end
+
+        if MWBTPIK.IsBlocked ~= mwbWrappers.isBlocked then
+            local isBlocked = MWBTPIK.IsBlocked
+            mwbWrappers.isBlocked = function(ply, weapon)
+                -- MWB TPIK switches itself off while GCAL.IsThirdPersonEnabled exists; GCAL overlays it instead.
+                local isThirdPersonEnabled = GCAL.IsThirdPersonEnabled
+                GCAL.IsThirdPersonEnabled = nil
+                local ok, blocked = pcall(isBlocked, ply, weapon)
+                GCAL.IsThirdPersonEnabled = isThirdPersonEnabled
+                if not ok then error(blocked, 0) end
+                return blocked
+            end
+            MWBTPIK.IsBlocked = mwbWrappers.isBlocked
+        end
+
+        if MWBTPIK.Solve ~= mwbWrappers.solve then
+            local solve = MWBTPIK.Solve
+            mwbWrappers.solve = function(ply, weapon)
+                solve(ply, weapon)
+                hook.Run("GCALMWBTPIKPostSolve", weapon, ply)
+            end
+            MWBTPIK.Solve = mwbWrappers.solve
+        end
+
+        return true
+    end
+
     GCAL:RegisterWeaponBaseStrategy("mwbase", {
         detect = function(_, weapon)
-            return IsValid(weapon) and IsValid(weapon.m_ViewModel)
+            return IsValid(weapon)
+                and (IsValid(weapon.m_ViewModel) or weapons.IsBasedOn(weapon:GetClass(), "mg_base"))
         end,
         resolveViewModel = function(_, weapon)
             return weapon.m_ViewModel
@@ -519,8 +553,15 @@ if CLIENT then
         resolveLegsViewModel = function(_, weapon)
             return weapon.m_ViewModel
         end,
+        thirdPersonMethod = function(ply, weapon)
+            if InstallMWBTPIKHost() and isfunction(MWBTPIK.ShouldRun) and MWBTPIK.ShouldRun(ply, weapon) then
+                return "mwb_tpik"
+            end
+            return "normal"
+        end,
         prePlayAnim = function(_, weapon)
             if weapon.GetIsReloading and weapon:GetIsReloading() then return false end
+            if weapon.HasFlag and weapon:HasFlag("Reloading") then return false end
         end
     })
 
