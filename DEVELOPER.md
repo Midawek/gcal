@@ -38,8 +38,8 @@ The rest of this document uses these words with exactly these meanings.
 | Term | Meaning |
 | :--- | :------ |
 | Animation | A registered name plus its data, from `GCAL:RegisterAnim`. Stored normalized in `GCAL.Anims[name]`, which is the same table as `VManip.Anims` and `VMLegs.Anims`. |
-| Native animation | An animation registered through `GCAL:Register*`. The debug HUD labels it `[gcal]`. |
-| Legacy animation | An animation registered through the VManip shim (`legacy = true`). The debug HUD labels it `[legacy]`. See [Native vs legacy](#native-vs-legacy-animations). |
+| Native animation | An animation registered through `GCAL:Register*`. The debug HUD labels it `gcal`. |
+| Legacy animation | An animation registered through the VManip shim (`legacy = true`). The debug HUD labels it `legacy`. See [Native vs legacy](#native-vs-legacy-animations). |
 | Track | A runtime slot, named by any string called the track ID. Tracks play at the same time. Starting an animation on a busy track replaces the old one, unless the old one can't be interrupted ([Interrupting and queueing](#interrupting-and-queueing)). Runtime state is stored in `GCAL.ActiveTracks[trackID]` ([track table](#the-track-table)), on the client only. |
 | Queued animation | At most one animation name per track, waiting in `GCAL.QueuedAnims[trackID]` for the track to be free. |
 | Gesture model | The hidden `ClientsideModel` of the registered `model`. GCAL reads the animated bones from it and draws it in firstperson, so props authored into it are visible. `GCAL:GetGestureModel(trackID)` returns it. |
@@ -79,7 +79,7 @@ GCAL loads from `lua/autorun/gcal_init.lua` on both realms.
 
 | Realm | Loaded files | What you can do there |
 | :---- | :----------- | :-------------------- |
-| client | lerp, core (with tpik), menu, compat, mp, legs | Register, play, query, render, strategies, menu, hooks. |
+| client | lerp, core (with tpik), menu, compat, mp, legs, debug | Register, play, query, render, strategies, menu, hooks. |
 | server | lerp, core, compat, mp | Tell clients to play or stop ([10](#10-multiplayer-and-networking)) and relay multiplayer sync. Registration works but is only stored, and nothing plays. |
 
 `lua/autorun/aaa_gcal_shim.lua` runs before almost everything else and creates the `GCAL` table and stub `VManip`/`VMLegs` tables. That way GCAL keeps VManip registrations made before it loads and imports them later. Because the `GCAL` table can exist before GCAL itself has loaded, check for a function rather than the table:
@@ -338,7 +338,7 @@ GCAL:RegisterRightHandAnim("myaddon_chamber_check", {
 })
 ```
 
-The debug HUD shows the result with the number of bones moved, for example `gun animated [12]`, `gun animated (no gun bone matched, following hand) [9]` or `gun follow [rigid] [40]`.
+The debug HUD shows the result with the number of bones moved, for example `gun animated, 12 bones`, `gun animated (no gun bone matched, following hand), 9 bones` or `gun follow [rigid], 40 bones`.
 
 **Behaviour**
 
@@ -694,7 +694,7 @@ GCAL:ClearAnimationAdjustment("myaddon_ping")
 | `GCAL:NormalizeGunMode(mode)` | shared | `"follow"`, `"animated"` or nil. |
 | `GCAL:PrepareAnimData(data, hand, name)` | shared | The normalization `RegisterAnim` runs (deprecations, hand, bones, track, sounds, gun mode). Mutates and returns `data`. |
 | `GCAL:WarnDeprecated(animName, key, message)` | shared | Prints one `[GCAL] Deprecated:` warning per animation and key, with the calling file and line. Usable for your own fields. |
-| `GCAL:AddDebugEvent(text, color)` | shared (no-op on server) | Adds a line to the debug HUD's event list, which keeps the last 32. |
+| `GCAL:AddDebugEvent(text, color)` | shared (no-op on server) | Adds a line to the debug HUD's event list, which keeps the last 32. The same text and color again within 12 seconds raises that line's count instead. |
 | `GCAL.GetTrackBlendFactor(track, t, curve)` | client | The eased, `blend_weight`-capped factor GCAL uses for a blend value `t`. Note the `.` call. |
 | `GCAL.Menu.OpenFrame()` / `GCAL.Menu.Refresh()` | client | Open the GCAL window / rebuild it if open. |
 | `GCAL.Menu.RefreshLists()` / `GCAL.Menu.RefreshActions()` | client | Rebuild only the animation and toggle lists / only the actions list, if the window is open. |
@@ -1245,20 +1245,21 @@ After porting:
 
 ### Debug HUD
 
-`gcal_debug 1` turns on console logging (`[GCAL DEBUG]`) and the debug HUD on the left of the screen:
+`gcal_debug 1` shows the debug HUD on the left of the screen and logs GCAL's events to the console. Console lines start with `[GCAL]`. Failures print in red, warnings in orange, and step-by-step details, such as the sequence names GCAL tried, in grey.
 
-- a header with the number of registered animations and active tracks;
-- the weapon line: class, matched strategy (`default` when none), and `flipped` in legacy flip mode;
-- the global toggles row, for example `on: tpik cambone muted speed x1.50`;
-- per track:
-  - track ID, animation and `[gcal]` / `[legacy]`;
-  - the model;
-  - the resolved sequence, a red `<not found>`, or `<pose only, model has no sequences>` for a pose-only legacy model;
-  - the TPIK sequence row when it differs;
-  - cycle and blend bars with phase (`in`, `out`, `hold`, `loop`, `segment`) and weight;
+The HUD uses the menu's colours and fonts and follows `gcal_pride`. Its cards are translucent and its text has a shadow, so the game stays visible behind it. It stacks these cards:
+
+- The header's pills show the weapon class, the matched strategy (`base default` when none), `flipped` in legacy flip mode, `muted` when `gcal_mute_sounds` is on, and the playback speed when it isn't 1, such as `speed x1.50`.
+- Each active track gets a card, sorted by track ID. The title shows the track ID, the animation and a `gcal` or `legacy` pill. Below it:
+  - the model, and the resolved sequence with its index, a red `not found`, or `pose only` for a pose-only legacy model;
+  - the TPIK sequence when it differs;
+  - the cycle bar, with the time to the end of the clip, `held`, `looping` or `waiting for segment`, and the playback speed when it isn't 1. A tick in the accent colour marks where the blend-out starts, and an orange tick marks where the hold starts;
+  - the blend bar, which fills as the animation blends in, with the [blend](#terms) value (`lerpVal`), the phase (`in`, `out`, `hold`, `loop` or `segment`), the time left until the blend-out, and `blend_weight` when it isn't 1;
   - bones moved, sounds played, segment, hold and gun mode;
-  - flags such as `tpik`, `cambone`, `locktoply`, `assurepos`, `no-interrupt`, `prevent-quit`, `blocks <scope>` and `queued: <name>`;
-- recent events: the last 8 events from the past 12 seconds, failures in red, warnings and deprecations in orange. Add your own with `GCAL:AddDebugEvent(text, color)`.
+  - pills for the track's state. `tp <solver> · <mode>` means GCAL solved the track in thirdperson this frame. The solver is `gcal` for GCAL's own pass, or `arc9_tpik` or `mwb_tpik` ([7](#7-thirdperson-tpik)), and the mode is `ik`, `ik+direct` or `direct`. `tp idle` means the track uses TPIK but wasn't drawn in thirdperson this frame, and `tp, no prop clone` means its prop clone couldn't be created. The other pills are `cambone` (or `cambone, no attachment`), `no interrupt`, `prevent quit`, `blocks <scope>` and `queued <name>`.
+- The events card shows up to 8 events from the past 12 seconds, failures in red and warnings and deprecations in orange. An event that repeats within 12 seconds moves to the top and shows a count, such as `×3`. Add your own with `GCAL:AddDebugEvent(text, color)`.
+
+When the cards don't fit the screen height, every track card shrinks to one line with its blend bar. The header counts tracks that still don't fit as `+N more tracks`.
 
 GCAL also listens for unhandled Lua errors from its own files and from known conflicting addons. It prints a short `[GCAL]` summary with the first Lua frames. On the client, it also shows one notification at most every 5 seconds. Full details stay in the console.
 
@@ -1268,12 +1269,12 @@ All commands are clientside. On the server, `gcal_menu_open` only prints a hint.
 
 | Command | Description |
 | :------ | :---------- |
-| `gcal_list_anims` | Lists registered animations with their default track. |
-| `gcal_play <animation> [track]` | Plays a registered animation. Refuses animations disabled in the menu. Autocompletes names. |
-| `gcal_stop [track]` | Stops one track and drops its queued animation, or stops every track and clears `GCAL.QueuedAnims`. Without a track, `VManip.QueuedAnim` is only cleared if `legacy_left_arm` was playing. |
+| `gcal_list_anims` | Lists registered animations with their default track. Legacy animations print in orange. |
+| `gcal_play <animation> [track]` | Plays a registered animation and reports whether it started or was queued, or why it failed. Refuses animations disabled in the menu. Autocompletes names. |
+| `gcal_stop [track]` | Stops one track and drops its queued animation, or stops every track and clears `GCAL.QueuedAnims`. Without a track, `VManip.QueuedAnim` is only cleared if `legacy_left_arm` was playing. Autocompletes active tracks. |
 | `gcal_debug_sequences <animation>` | Lists the model's sequences, checks the one the animation uses (`sequence` or its name), warns about zero-sequence models and suggests case fixes. Autocompletes names. |
 | `gcal_debug_sequences <model.mdl> [sequence]` | Same for any model, without registering an animation. |
-| `gcal_debug_track [track]` | Dumps a track: state, TPIK info, weapon strategy, flip state, arm target entity, matched bones and source/target deltas. Defaults to `legacy_left_arm`. Native animations play on `left_arm` or their own track, so pass it. |
+| `gcal_debug_track [track]` | Prints a track in sections. Track has the state, blend, code blocking, arm target and gun mode. Thirdperson has the solver, mode, root bone and prop clone. Weapon has the strategy and flip state. Bones lists the matched bone pairs and the position offset of the first three. Defaults to `legacy_left_arm`. Native animations play on `left_arm` or their own track, so pass it. Autocompletes active tracks. |
 | `gcal_menu_open` | Opens the GCAL menu. It also opens from the "GCAL" icon on the C-menu desktop. |
 
 ### Troubleshooting checklist
@@ -1285,7 +1286,7 @@ If an animation does not play:
 - Check whether the player disabled it in the menu (`GCALAnimSuppressed`) or a weapon-base strategy blocks it, for example during a reload.
 - If the track is held by a `can_interrupt = false` animation, the new one was queued.
 - Legacy animations refuse to start while `legacy_left_arm` is busy, and in the other cases listed under [start checks](#what-the-shim-does).
-- After porting, a native registration replaces a legacy one with the same name, and later `VManip:RegisterAnim` calls for that name are ignored. If the legacy version still plays, shown as `[legacy]` on the HUD, the names don't match exactly.
+- After porting, a native registration replaces a legacy one with the same name, and later `VManip:RegisterAnim` calls for that name are ignored. If the legacy version still plays, shown as `legacy` on the HUD, the names don't match exactly.
 - Enable `gcal_debug 1` and read the recent events.
 
 If the hand does not move:
@@ -1306,7 +1307,7 @@ If thirdperson looks wrong:
 - Verify firstperson first. TPIK reads the same animation.
 - Add a TPIK `sequence` if the firstperson sequence is a poor thirdperson pose.
 - Tune `target_radius`, `smoothing`, `offset_x/y/z`, `model_offset` and `clone_offset_x/y/z`, or use the menu's per-animation TPIK sliders.
-- Compare `ik = false` / `gcal_tpik_ik 0` with the IK solve. `gcal_debug_track` shows `thirdperson mode` (`ik`, `ik+direct` or `direct`).
+- Compare `ik = false` / `gcal_tpik_ik 0` with the IK solve. The HUD's `tp` pill and `gcal_debug_track` show the mode (`ik`, `ik+direct` or `direct`).
 - Set `model = false` to separate the arm copy from the prop clone.
 - Use `model_bone` and `model_max_distance` when a prop vanishes or drifts away from the hand. `gcal_debug_track` shows the measured distance.
 - The player model needs ValveBiped arm bones and `Spine4`.
@@ -1482,7 +1483,7 @@ This table lists every public `GCAL` function by realm. Methods use `:`. `GCAL.L
 | `RegisterDynaBaseSource`, `RegisterDynaBaseMount`, `IsDynaBaseAvailable` | shared | [14](#dynabase) |
 | `RegisterConflictingWorkshopAddon` | client | [14](#registering-conflicting-workshop-addons) |
 
-Tables you may read: `GCAL.Anims`, `GCAL.ActiveTracks`, `GCAL.QueuedAnims`, `GCAL.TPIKOptions`, `GCAL.GROUPS`, `GCAL.WeaponBaseStrategies` (client), `GCAL.CamBoneHandlers`, `GCAL.ImportedFiles` (imported `vmanip/anims` paths), `GCAL.DebugEvents`, `GCAL.MPRemoteTracks` (client, `{ [ply] = { [trackID] = track } }`). Everything else on `GCAL` (`MPInternal`, `InstallTPIK`, `Legs`, `DynaBase`, `CurrentRegistrationSource`, `InvalidateAdjustmentCache`, `VManipPlayAnim`, `CamBoneHandlerOrder`, `AnimationAdjustments`, `InternalThirdPersonEnabled`, the other `GCAL.Menu` functions and helpers, ...) is internal and may change.
+Tables you may read: `GCAL.Anims`, `GCAL.ActiveTracks`, `GCAL.QueuedAnims`, `GCAL.TPIKOptions`, `GCAL.GROUPS`, `GCAL.WeaponBaseStrategies` (client), `GCAL.CamBoneHandlers`, `GCAL.ImportedFiles` (imported `vmanip/anims` paths), `GCAL.DebugEvents`, `GCAL.MPRemoteTracks` (client, `{ [ply] = { [trackID] = track } }`). Everything else on `GCAL` (`MPInternal`, `DebugInternal`, `InstallTPIK`, `Legs`, `DynaBase`, `CurrentRegistrationSource`, `InvalidateAdjustmentCache`, `VManipPlayAnim`, `CamBoneHandlerOrder`, `AnimationAdjustments`, `InternalThirdPersonEnabled`, the other `GCAL.Menu` functions and helpers, ...) is internal and may change.
 
 ---
 

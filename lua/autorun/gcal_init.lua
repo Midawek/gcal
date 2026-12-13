@@ -23,6 +23,7 @@ if SERVER then
     AddCSLuaFile("gcal/gcal_legs.lua")
     AddCSLuaFile("gcal/gcal_menu.lua")
     AddCSLuaFile("gcal/gcal_mp.lua")
+    AddCSLuaFile("gcal/gcal_debug.lua")
 end
 
 local conflictingWorkshopAddons = {
@@ -411,6 +412,7 @@ if CLIENT then
     include("gcal/gcal_compat.lua")
     include("gcal/gcal_mp.lua")
     include("gcal/gcal_legs.lua")
+    include("gcal/gcal_debug.lua")
 
     print("GCAL (Client) Initialized! :3")
 

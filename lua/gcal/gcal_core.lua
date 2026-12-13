@@ -36,7 +36,7 @@ for _, boneName in ipairs(GCAL.GROUPS.RIGHT_ARM) do
 end
 
 if CLIENT then
-    GCAL.Debug = CreateClientConVar("gcal_debug", "0", true, false, "Enable GCAL debug mode.")
+    GCAL.Debug = CreateClientConVar("gcal_debug", "0", true, false, "Show the GCAL debug HUD and log GCAL events to the console.")
     GCAL.ThirdPerson = CreateClientConVar("gcal_thirdperson", "1", true, false,
         "Render GCAL arm animations on the local player in thirdperson.")
     GCAL.PlaybackSpeed = CreateClientConVar("gcal_playback_speed", "1", true, false,
@@ -273,40 +273,57 @@ local function GCAL_NormalizeLegacyCompatName(value)
 end
 
 GCAL.DebugEvents = GCAL.DebugEvents or {}
+GCAL.DebugInternal = GCAL.DebugInternal or {}
 local DEBUG_EVENT_LIMIT = 32
-local debugEventFail = Color(255, 106, 106)
-local debugEventWarn = Color(255, 176, 93)
-local debugEventInfo = Color(236, 242, 255)
+local DEBUG_EVENT_SECONDS = 12
+GCAL.DebugInternal.EventSeconds = DEBUG_EVENT_SECONDS
 
-function GCAL:AddDebugEvent(text, color)
-    if not CLIENT then return end
+local function AddEvent(text, level, color)
     local events = GCAL.DebugEvents
-    events[#events + 1] = { time = RealTime(), text = tostring(text), color = color or debugEventInfo }
+    local now = RealTime()
+    for i = #events, 1, -1 do
+        local event = events[i]
+        if now - event.time > DEBUG_EVENT_SECONDS then break end
+        if event.text == text and event.level == level and event.color == color then
+            table.remove(events, i)
+            event.count = event.count + 1
+            event.time = now
+            events[#events + 1] = event
+            return
+        end
+    end
+
+    events[#events + 1] = { time = now, text = text, level = level, color = color, count = 1 }
     if #events > DEBUG_EVENT_LIMIT then table.remove(events, 1) end
 end
 
-local function GCAL_Log(...)
-    if not CLIENT or not GCAL.Debug:GetBool() then return end
-    local count = select("#", ...)
-    local parts = {}
-    for i = 1, count do
-        parts[i] = tostring(select(i, ...))
-    end
-    local text = table.concat(parts, " ")
-    MsgC(Color(255, 255, 0), "[GCAL DEBUG] ", Color(255, 255, 255), text, "\n")
-
-    if string.sub(text, 1, 2) ~= "  " then
-        local lower = string.lower(text)
-        local color = nil
-        if string.find(lower, "fail", 1, true) or string.find(lower, "not found", 1, true) then
-            color = debugEventFail
-        elseif string.find(lower, "warning", 1, true) or string.find(lower, "suppressed", 1, true)
-            or string.find(lower, "cannot", 1, true) or string.find(lower, "fallback", 1, true) then
-            color = debugEventWarn
-        end
-        GCAL:AddDebugEvent(text, color)
-    end
+function GCAL:AddDebugEvent(text, color)
+    if not CLIENT then return end
+    AddEvent(tostring(text), color and "custom" or "info", color)
 end
+
+local function GCAL_Log(level, text)
+    if not CLIENT or not GCAL.Debug:GetBool() then return end
+
+    local style = GCAL.Menu and GCAL.Menu.Style
+    local tagColor, textColor = color_white, color_white
+    if style then
+        tagColor = style.accent
+        if level == "fail" then
+            textColor = style.bad
+        elseif level == "warn" then
+            textColor = style.warn
+        elseif level == "detail" then
+            textColor = style.muted
+        else
+            textColor = style.text
+        end
+    end
+    MsgC(tagColor, "[GCAL] ", textColor, text, "\n")
+
+    if level ~= "detail" then AddEvent(text, level) end
+end
+GCAL.DebugInternal.Log = GCAL_Log
 
 function GCAL:NormalizeHand(hand)
     hand = string.lower(tostring(hand or "left"))
@@ -370,7 +387,7 @@ function GCAL:WarnDeprecated(animName, key, message)
         Color(239, 243, 248), "'" .. tostring(key) .. "' on '" .. tostring(animName) .. "' " .. message,
         Color(151, 163, 177), " (" .. DeprecationCallerLocation() .. ")\n"
     )
-    GCAL:AddDebugEvent("deprecated '" .. tostring(key) .. "' on '" .. tostring(animName) .. "'", debugEventWarn)
+    if CLIENT then AddEvent("Deprecated '" .. tostring(key) .. "' on '" .. tostring(animName) .. "'", "warn") end
 end
 
 local function ApplyDeprecations(name, data, renamed, removed)
@@ -830,7 +847,7 @@ function GCAL:RegisterAnim(arg1, arg2, arg3)
     end
 
     data.addon_name = data.addon_name or data.addon or data.source_addon or GCAL.CurrentRegistrationSource or "GCAL"
-    GCAL_Log("Registering animation:", name)
+    GCAL_Log("detail", "Registered '" .. name .. "'")
     self.Anims[name] = data
 
     local restart
@@ -1086,7 +1103,7 @@ if CLIENT then
 
     local function SetupSourceModels(track, anim, skipCamModel)
         if not IsValid(track.model) then
-            GCAL_Log("Failed: Invalid model path: models/" .. tostring(anim.model))
+            GCAL_Log("fail", "Couldn't load models/" .. tostring(anim.model))
             return false
         end
         track.model:SetNoDraw(true)
@@ -1271,43 +1288,46 @@ if CLIENT then
             local seqID = track.model:LookupSequence(candidate.name)
             if seqID ~= -1 then
                 if candidate.name ~= animName then
-                    GCAL_Log("Sequence resolver: using '" ..
-                        tostring(candidate.name) ..
-                        "' from " .. tostring(candidate.reason) .. " for '" .. tostring(animName) .. "'.")
+                    local text = "Using sequence '" .. tostring(candidate.name) .. "' for '" .. tostring(animName)
+                        .. "' (" .. tostring(candidate.reason) .. ")"
+                    if candidate.reason == "explicit sequence" then
+                        GCAL_Log("detail", text)
+                    else
+                        GCAL_Log("info", text)
+                    end
                 end
                 return seqID, candidate.name
             end
         end
 
-        GCAL_Log("Sequence resolution failed for '" .. tostring(animName) .. "'")
-        GCAL_Log("  Model: " .. tostring(track.model:GetModel()))
-        GCAL_Log("  Tried candidates:")
+        GCAL_Log("detail", "No exact sequence match for '" .. tostring(animName) .. "' on "
+            .. tostring(track.model:GetModel()) .. ". Tried:")
         for _, candidate in ipairs(candidates) do
-            GCAL_Log("    - '" .. candidate.name .. "' from " .. candidate.reason)
+            GCAL_Log("detail", "    '" .. candidate.name .. "' (" .. candidate.reason .. ")")
         end
 
         if track.model.GetSequenceList then
             local sequenceList = track.model:GetSequenceList() or {}
             if #sequenceList > 0 then
-                GCAL_Log("  Model has " .. #sequenceList .. " sequences:")
+                GCAL_Log("detail", "  The model has " .. #sequenceList .. " sequences:")
                 for i, seqName in ipairs(sequenceList) do
-                    GCAL_Log("    [" .. i .. "] " .. seqName)
+                    GCAL_Log("detail", "    [" .. i .. "] " .. seqName)
                     for _, candidate in ipairs(candidates) do
                         if string.lower(seqName) == string.lower(candidate.name) then
-                            GCAL_Log("  Found case-insensitive match! Using '" .. seqName .. "'")
                             local seqID = track.model:LookupSequence(seqName)
                             if seqID ~= -1 then
+                                GCAL_Log("warn", "Using sequence '" .. seqName .. "' for '" .. tostring(animName)
+                                    .. "', which only matches without case")
                                 return seqID, seqName
                             end
                         end
                     end
                 end
             else
-                GCAL_Log("  WARNING: GetSequenceList() returned 0 sequences!")
-                GCAL_Log("  This usually means the model hasn't finished loading.")
+                GCAL_Log("detail", "  The model reports no sequences. It may not have finished loading.")
             end
         else
-            GCAL_Log("  WARNING: Model does not have GetSequenceList() method!")
+            GCAL_Log("detail", "  The model has no GetSequenceList method.")
         end
 
         return -1, nil
@@ -1416,16 +1436,15 @@ if CLIENT then
         track.sequenceName = seqName
 
         StartTrackSequence(track)
-        GCAL_Log("Legacy fallback: using surrogate animation '" .. tostring(surrogate.name) ..
-            "' for '" .. tostring(name) .. "'.")
+        GCAL_Log("warn", "Playing surrogate '" .. tostring(surrogate.name) .. "' for legacy '" .. tostring(name)
+            .. "', because its model reports no sequences")
         return true
     end
 
     local function UsePoseOnlyLegacy(track, name, anim)
         track.poseOnlyLegacy = true
         track.duration = math.max(anim.duration or anim.holdtime or anim.lerp_peak or 1, 0.01)
-        GCAL_Log("Legacy fallback: using pose-only mode for '" .. tostring(name) ..
-            "' because the model reported zero sequences.")
+        GCAL_Log("warn", "Playing legacy '" .. tostring(name) .. "' pose-only, because its model reports no sequences")
     end
 
     local function ResolveFirstPersonSequence(track, name, anim)
@@ -1442,14 +1461,14 @@ if CLIENT then
             return
         end
 
-        GCAL_Log("Failed: Sequence not found in model!")
+        GCAL_Log("fail", "No sequence found for '" .. tostring(name) .. "'")
         error("GCAL_Play_NoSequence", 0) -- GCAL:Play matches this exact string
     end
 
     local function SetupThirdPerson(track, name, anim)
         track.tpikSeqID, track.tpikSequenceName = ResolveTPIKSequence(track, name, anim)
         if track.tpikSeqID == -1 then
-            GCAL_Log("TPIK sequence not found, falling back to firstperson sequence for:", name)
+            GCAL_Log("warn", "No TPIK sequence found for '" .. tostring(name) .. "', using the firstperson sequence")
             track.tpikSeqID = track.seqID
             track.tpikSequenceName = track.sequenceName
         end
@@ -1538,21 +1557,21 @@ if CLIENT then
     function GCAL:Play(arg1, arg2, arg3)
         local name, trackID = ParsePlayArgs(arg1, arg2, arg3)
         if not isstring(name) then return false, "not_found" end
-        GCAL_Log("Attempting to play:", name)
+        GCAL_Log("detail", "Play '" .. name .. "'" .. (trackID and (" on '" .. tostring(trackID) .. "'") or ""))
 
         if GCAL.IsAnimEnabled and not GCAL:IsAnimEnabled(name) then
-            GCAL_Log("Suppressed: Animation '" .. tostring(name) .. "' is disabled in the GCAL menu.")
+            GCAL_Log("warn", "Skipped '" .. name .. "', which is disabled in the GCAL menu")
             hook.Run("GCALAnimSuppressed", name, trackID)
             return true
         end
 
         local anim = GCAL.Anims[name]
         if not anim then
-            GCAL_Log("Failed: Animation '" .. tostring(name) .. "' not found in registry!")
+            GCAL_Log("fail", "'" .. name .. "' isn't registered")
             return false, "not_found"
         end
         if not anim.model then
-            GCAL_Log("Failed: Animation '" .. tostring(name) .. "' has no model set!")
+            GCAL_Log("fail", "'" .. name .. "' has no model")
             return false, "no_model"
         end
 
@@ -1563,7 +1582,7 @@ if CLIENT then
 
         local existingTrack = GCAL.ActiveTracks[trackID]
         if existingTrack and not existingTrack.canInterrupt then
-            GCAL_Log("Cannot interrupt current animation on track '" .. tostring(trackID) .. "', queueing instead")
+            GCAL_Log("warn", "Queued '" .. name .. "', because '" .. tostring(trackID) .. "' can't be interrupted")
             self:QueueAnim(name, trackID)
             return true
         end
@@ -1594,7 +1613,8 @@ if CLIENT then
             end
             if GCAL.ActiveTracks[trackID] == oldTrack then GCAL:StopTrack(trackID, true) end
             if GCAL.ActiveTracks[trackID] then
-                GCAL_Log("Track '" .. tostring(trackID) .. "' was claimed while interrupting, dropping:", name)
+                GCAL_Log("warn", "Dropped '" .. name .. "', because another animation took '" .. tostring(trackID)
+                    .. "' while it was being replaced")
                 DestroyTrackModels(track)
                 return false, "replaced"
             end
@@ -1612,7 +1632,7 @@ if CLIENT then
         end
 
         hook.Run("GCALTrackStarted", trackID, name, track)
-        GCAL_Log("Started playback successfully! Track:", trackID)
+        GCAL_Log("info", "Started '" .. name .. "' on '" .. tostring(trackID) .. "'")
         return true
     end
 
@@ -1623,7 +1643,7 @@ if CLIENT then
         end
         local track = GCAL.ActiveTracks[trackID]
         if track then
-            GCAL_Log("Stopping track:", trackID)
+            GCAL_Log("info", "Stopped '" .. tostring(track.name) .. "' on '" .. tostring(trackID) .. "'")
             DestroyTrackModels(track)
             if trackID == "legacy_left_arm" then
                 posparentcache = nil
@@ -3063,499 +3083,11 @@ if CLIENT then
         if GCAL:IsLegacyBlendActive() then return "no" end
     end)
 
-    surface.CreateFont("GCAL_DebugTitle", { font = "Roboto", size = 18, weight = 700, antialias = true })
-    surface.CreateFont("GCAL_DebugText", { font = "PT Mono", size = 14, weight = 500, antialias = true })
-
-    local HUD_X = 24
-    local HUD_LINE = 15
-    local HUD_EVENT_SECONDS = 12
-
-    local hudShadow = Color(0, 0, 0, 220)
-    local hudTitle = Color(93, 210, 180)
-    local hudTrack = Color(255, 214, 102)
-    local hudText = Color(236, 242, 255)
-    local hudDim = Color(151, 163, 177)
-    local hudGood = Color(120, 220, 140)
-    local hudWarn = Color(255, 176, 93)
-    local hudBad = Color(255, 106, 106)
-    local hudBarBack = Color(255, 255, 255, 40)
-    local hudBarCycle = Color(93, 210, 180)
-    local hudBarBlend = Color(255, 214, 102)
-
-    local hudRows = {}
-    local hudTrackIDs = {}
-    local hudRowCount = 0
-
-    local function HudRow(kind, a, b, c, d)
-        hudRowCount = hudRowCount + 1
-        local row = hudRows[hudRowCount]
-        if not row then
-            row = {}
-            hudRows[hudRowCount] = row
-        end
-        row.kind, row.a, row.b, row.c, row.d = kind, a, b, c, d
-    end
-
-    local function HudText(text, color, indent) HudRow("text", text, color or hudText, indent or 0) end
-
-    local function Flag(list, cond, text)
-        if cond then list[#list + 1] = text end
-    end
-
-    local function FormatSeconds(value)
-        return string.format("%.2fs", value or 0)
-    end
-
-    local function TrackPhase(track, now)
-        if track.gestureOnHold then return "hold", hudWarn end
-        if track.segmented and not track.lastSegment then return "segment", hudWarn end
-        if track.loop then return "loop", hudGood end
-        if now < (track.lerpPeakTime or 0) then return "in", hudGood end
-        return "out", hudDim
-    end
-
-    local function AddTrackRows(trackID, track, now)
-        local data = track.data or {}
-        local kind = data.legacy and "legacy" or "gcal"
-        HudRow("title", trackID, track.name or "?", kind, hudTrack)
-
-        local modelPath = data.model or (IsValid(track.model) and track.model:GetModel()) or "<none>"
-        HudText("model  " .. tostring(modelPath), IsValid(track.model) and hudText or hudBad, 1)
-
-        local seqText
-        if track.poseOnlyLegacy then
-            seqText = "seq    <pose only, model has no sequences>"
-        elseif track.seqID == nil or track.seqID == -1 then
-            seqText = "seq    <not found>"
-        else
-            seqText = "seq    " .. tostring(track.sequenceName) .. " (#" .. tostring(track.seqID) .. ")"
-        end
-        HudText(seqText, (track.seqID == -1 or track.seqID == nil) and not track.poseOnlyLegacy and hudBad or hudText, 1)
-
-        if track.tpikSequenceName and track.tpikSequenceName ~= track.sequenceName then
-            HudText("tpik   " .. tostring(track.tpikSequenceName) .. " (#" .. tostring(track.tpikSeqID) .. ")", hudText, 1)
-        end
-
-        local duration = track.duration or 0
-        local speed = (track.speed or 1) * GCAL.PlaybackSpeed:GetFloat()
-        local cycle = track.cycle or 0
-        HudRow("bar", math.Clamp(cycle, 0, 1), hudBarCycle, string.format("cycle %.3f  %s / %s  x%.2f",
-            cycle, FormatSeconds(cycle / math.max(speed, 0.001)),
-            FormatSeconds(1 / math.max(speed, 0.001)), speed))
-
-        local blend = 1 - (track.lerpVal or 1)
-        local phase, phaseColor = TrackPhase(track, now)
-        HudRow("bar", math.Clamp(blend, 0, 1), hudBarBlend, string.format("blend %.2f  %s  weight %.2f",
-            blend, phase, track.blendWeight or 1), phaseColor)
-
-        local info = {}
-        info[#info + 1] = "bones " .. tostring(track.debugBoneCount or 0)
-        if data.sounds and next(data.sounds) then
-            info[#info + 1] = "sounds " .. table.Count(track.soundsPlayed or {}) .. "/" .. table.Count(data.sounds)
-        end
-        if track.segmented then
-            info[#info + 1] = "segment " .. tostring((track.segmentCount or 0) + 1)
-                .. (track.lastSegment and " (last)" or "")
-        end
-        if track.holdTimeData then
-            info[#info + 1] = "hold " .. FormatSeconds(track.holdTimeData) .. (track.holdQuit and " (released)" or "")
-        end
-        if track.debugGunMode then
-            info[#info + 1] = "gun " .. tostring(track.debugGunMode)
-                .. " [" .. tostring(track.debugGunBoneCount or 0) .. "]"
-        end
-        HudText(table.concat(info, "  ·  "), hudText, 1)
-
-        local flags = {}
-        Flag(flags, track.thirdperson, IsValid(track.thirdpersonModel) and "tpik" or "tpik (no model)")
-        Flag(flags, IsValid(track.camModel), track.attachment and "cambone" or "cambone (no attachment)")
-        Flag(flags, data.locktoply, "locktoply")
-        Flag(flags, data.assurepos, "assurepos")
-        Flag(flags, track.canInterrupt == false, "no-interrupt")
-        Flag(flags, track.preventQuit, "prevent-quit")
-        Flag(flags, track.blockCode, "blocks " .. tostring(track.blockCodeScope or "all code"))
-        Flag(flags, GCAL.QueuedAnims[trackID] ~= nil, "queued: " .. tostring(GCAL.QueuedAnims[trackID]))
-        if #flags > 0 then HudText(table.concat(flags, "  "), hudWarn, 1) end
-
-        HudRow("gap")
-    end
-
-    local hudFont
-    local function DrawShadowText(text, font, x, y, color, measure)
-        if font ~= hudFont then
-            surface.SetFont(font)
-            hudFont = font
-        end
-        surface.SetTextColor(hudShadow.r, hudShadow.g, hudShadow.b, hudShadow.a)
-        surface.SetTextPos(x + 1, y + 1)
-        surface.DrawText(text)
-        surface.SetTextColor(color.r, color.g, color.b, color.a or 255)
-        surface.SetTextPos(x, y)
-        surface.DrawText(text)
-        if measure then return (surface.GetTextSize(text)) end
-        return 0
-    end
-
-    hook.Add("HUDPaint", "GCAL_DebugHUD", function()
-        if not GCAL.Debug:GetBool() then return end
-        hudFont = nil
-
-        local now = CurTime()
-        local real = RealTime()
-        hudRowCount = 0
-
-        local ply = LocalPlayer()
-        local weapon = IsValid(ply) and ply:GetActiveWeapon() or nil
-        HudRow("title", "GCAL debug", string.format("%d anims · %d tracks", table.Count(GCAL.Anims or {}),
-            table.Count(GCAL.ActiveTracks)), nil, hudTitle)
-        if IsValid(weapon) then
-            local strategy = GCAL:GetWeaponBaseStrategy(ply, weapon)
-            local flip = GetLegacyFlipState(weapon)
-            HudText("weapon " .. weapon:GetClass() .. "  base " .. tostring(strategy and strategy.id or "default")
-                .. (flip.flipmode and "  flipped" or ""), hudDim)
-        else
-            HudText("weapon <none>", hudDim)
-        end
-        local toggles = {}
-        Flag(toggles, GCAL.ThirdPerson and GCAL.ThirdPerson:GetBool(), "tpik")
-        Flag(toggles, GCAL.CamBone:GetBool(), "cambone")
-        Flag(toggles, GCAL.MuteSounds:GetBool(), "muted")
-        Flag(toggles, GCAL.PlaybackSpeed:GetFloat() ~= 1, string.format("speed x%.2f", GCAL.PlaybackSpeed:GetFloat()))
-        if #toggles > 0 then HudText("on: " .. table.concat(toggles, " "), hudDim) end
-        HudRow("gap")
-
-        local ids = SnapshotTrackIDs(hudTrackIDs)
-        table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
-        if #ids == 0 then
-            HudText("no active tracks", hudDim)
-            HudRow("gap")
-        end
-        for i = 1, #ids do
-            local track = GCAL.ActiveTracks[ids[i]]
-            if track then AddTrackRows(ids[i], track, now) end
-        end
-
-        local events = GCAL.DebugEvents
-        local shown = false
-        for i = #events, math.max(1, #events - 7), -1 do
-            local event = events[i]
-            if real - event.time <= HUD_EVENT_SECONDS then
-                if not shown then
-                    HudRow("title", "recent events", nil, nil, hudTitle)
-                    shown = true
-                end
-                HudText(string.format("%5.1fs  %s", real - event.time, event.text), event.color)
-            end
-        end
-
-        local height = 0
-        for i = 1, hudRowCount do
-            local kind = hudRows[i].kind
-            height = height + ((kind == "title" and 20) or (kind == "gap" and 6) or (kind == "bar" and 17) or HUD_LINE)
-        end
-
-        local x = HUD_X
-        local y = math.max(8, math.floor(ScrH() * 0.5 - height * 0.5))
-        for i = 1, hudRowCount do
-            local row = hudRows[i]
-            local kind = row.kind
-            if kind == "title" then
-                local w = DrawShadowText(tostring(row.a), "GCAL_DebugTitle", x, y, row.d or hudTitle, row.b ~= nil)
-                if row.b then
-                    local w2 = DrawShadowText(tostring(row.b), "GCAL_DebugText", x + w + 8, y + 3, hudText, row.c ~= nil)
-                    if row.c then
-                        DrawShadowText("[" .. row.c .. "]", "GCAL_DebugText", x + w + w2 + 14, y + 3, hudDim)
-                    end
-                end
-                y = y + 20
-            elseif kind == "gap" then
-                y = y + 6
-            elseif kind == "bar" then
-                local bx, barWidth = x + 12, 120
-                surface.SetDrawColor(hudShadow)
-                surface.DrawRect(bx + 1, y + 6, barWidth, 3)
-                surface.SetDrawColor(hudBarBack)
-                surface.DrawRect(bx, y + 5, barWidth, 3)
-                surface.SetDrawColor(row.b)
-                surface.DrawRect(bx, y + 5, math.floor(barWidth * row.a), 3)
-                DrawShadowText(row.c, "GCAL_DebugText", bx + barWidth + 8, y, row.d or hudText)
-                y = y + 17
-            else
-                DrawShadowText(row.a, "GCAL_DebugText", x + row.c * 12, y, row.b)
-                y = y + HUD_LINE
-            end
-        end
-    end)
-
-    local consoleTitle = Color(93, 210, 180)
-    local consoleText = Color(236, 242, 255)
-    local consoleWarn = Color(255, 176, 93)
-    local consoleError = Color(255, 106, 106)
-    local consoleDelta = Color(200, 220, 255)
-
-    local function TrackLine(label, value)
-        MsgC(consoleText, " - " .. label .. ": " .. tostring(value) .. "\n")
-    end
-
-    concommand.Add("gcal_list_anims", function()
-        local names = {}
-
-        for name in pairs(GCAL.Anims or {}) do
-            names[#names + 1] = tostring(name)
-        end
-
-        table.sort(names)
-        MsgC(consoleTitle, "[GCAL] Registered animations (" .. #names .. "):\n")
-
-        for _, name in ipairs(names) do
-            local anim = GCAL.Anims[name] or {}
-            MsgC(consoleText, " - " .. name .. " [" .. tostring(anim.group_name or "default") .. "]\n")
-        end
-    end)
-
-    local function AnimAutocomplete(command, args)
-        local needle = string.lower(string.Trim(args or ""))
-        local matches = {}
-
-        for name in pairs(GCAL.Anims or {}) do
-            name = tostring(name)
-            if needle == "" or string.StartsWith(string.lower(name), needle) then
-                matches[#matches + 1] = command .. " " .. name
-            end
-        end
-
-        table.sort(matches)
-        return matches
-    end
-
-    concommand.Add("gcal_play", function(_, _, args)
-        local name = args[1]
-        local trackID = args[2]
-
-        if not name or name == "" then
-            MsgC(consoleWarn, "[GCAL] Usage: gcal_play <animation> [track]\n")
-            return
-        end
-
-        if not GCAL.Anims[name] then
-            MsgC(consoleError, "[GCAL] Unknown animation: " .. tostring(name) .. "\n")
-            return
-        end
-
-        if GCAL.IsAnimEnabled and not GCAL:IsAnimEnabled(name) then
-            MsgC(consoleWarn, "[GCAL] Animation is disabled: " .. tostring(name) .. "\n")
-            return
-        end
-
-        if GCAL:Play(name, trackID) then
-            MsgC(consoleTitle,
-                "[GCAL] Playing " .. tostring(name) .. (trackID and (" on " .. tostring(trackID)) or "") .. "\n")
-        else
-            MsgC(consoleError, "[GCAL] Could not play " .. tostring(name) .. "\n")
-        end
-    end, AnimAutocomplete, "Play a registered GCAL animation. Usage: gcal_play <animation> [track]")
-
-    concommand.Add("gcal_debug_sequences", function(_, _, args)
-        local target = args[1]
-        if not target or target == "" then
-            MsgC(consoleWarn, "[GCAL] Usage: gcal_debug_sequences <animation> | <model.mdl> [sequence]\n")
-            return
-        end
-
-        local modelPath, sequenceName
-        local anim = GCAL.Anims[target]
-        if anim then
-            if not anim.model then
-                MsgC(consoleError, "[GCAL] Animation has no model: " .. tostring(target) .. "\n")
-                return
-            end
-            modelPath = anim.model
-            sequenceName = anim.sequence or target
-            MsgC(consoleTitle, "[GCAL] Sequence debug for animation " .. tostring(target) .. "\n")
-            MsgC(consoleText, " - explicit sequence: " .. tostring(anim.sequence or "<none>") .. "\n")
-        elseif string.EndsWith(string.lower(target), ".mdl") then
-            modelPath = target
-            sequenceName = args[2]
-            MsgC(consoleTitle, "[GCAL] Sequence debug for model " .. tostring(target) .. "\n")
-        else
-            MsgC(consoleError, "[GCAL] Unknown animation (and not a .mdl path): " .. tostring(target) .. "\n")
-            return
-        end
-
-        local normalizedPath = NormalizeModelPath(modelPath)
-        MsgC(consoleText, " - model: " .. normalizedPath .. "\n")
-
-        local model = ClientsideModel(normalizedPath, RENDERGROUP_BOTH)
-        if not IsValid(model) then
-            MsgC(consoleError, "[GCAL] Could not create model: " .. normalizedPath .. "\n")
-            MsgC(consoleWarn, "   ! Check that the file exists at: garrysmod/" .. normalizedPath .. "\n")
-            return
-        end
-
-        model:SetNoDraw(true)
-        model:SetupBones()
-
-        local sequenceList = model.GetSequenceList and (model:GetSequenceList() or {}) or {}
-        MsgC(consoleText, " - sequences (" .. tostring(#sequenceList) .. "):\n")
-
-        if #sequenceList == 0 then
-            MsgC(consoleWarn, "   ! Model loaded with zero sequences. It is a prop/ragdoll without animations,\n")
-            MsgC(consoleWarn, "     failed to load completely, or is missing its .vvd/.vtx files.\n")
-            model:Remove()
-            return
-        end
-
-        for i, name in ipairs(sequenceList) do
-            MsgC(consoleText, "   [" .. i .. "] " .. tostring(name) .. "\n")
-        end
-
-        if sequenceName and sequenceName ~= "" then
-            local seqID = model:LookupSequence(sequenceName)
-            if seqID ~= -1 then
-                MsgC(consoleTitle, " ✓ Sequence '" .. sequenceName .. "' found (ID: " .. seqID .. ")\n")
-                MsgC(consoleText, "   - Duration: " .. model:SequenceDuration(seqID) .. " seconds\n")
-            else
-                MsgC(consoleError, " ✗ Sequence '" .. sequenceName .. "' NOT FOUND\n")
-                local lowerTarget = string.lower(sequenceName)
-                for _, name in ipairs(sequenceList) do
-                    if string.lower(name) == lowerTarget then
-                        MsgC(consoleWarn,
-                            "   ! Case-insensitive match: '" .. name .. "'. Fix the case in your registration.\n")
-                    end
-                end
-            end
-        end
-
-        model:Remove()
-    end, AnimAutocomplete,
-        "Print the sequences of a registered animation's model, or of any model. "
-            .. "Usage: gcal_debug_sequences <animation> | <model.mdl> [sequence]")
-
-    concommand.Add("gcal_debug_track", function(_, _, args)
-        local trackID = args[1] or "legacy_left_arm"
-        local track = GCAL.ActiveTracks[trackID]
-
-        if not track then
-            MsgC(consoleWarn, "[GCAL] No active track: " .. tostring(trackID) .. "\n")
-            return
-        end
-
-        MsgC(consoleTitle, "[GCAL] Track debug for " .. tostring(trackID) .. "\n")
-        TrackLine("anim", track.name)
-        TrackLine("model", track.data and track.data.model or "<none>")
-        TrackLine("sequence", track.sequenceName or "<none>")
-        TrackLine("seqID", track.seqID)
-        TrackLine("cycle", math.Round(track.cycle or 0, 4))
-        TrackLine("lerp", math.Round(track.lerpVal or 0, 4))
-        TrackLine("blockCode", track.blockCode or false)
-        TrackLine("blockCodeScope", track.blockCodeScope or "<global>")
-        TrackLine("poseOnlyLegacy", track.poseOnlyLegacy or false)
-        TrackLine("thirdperson", track.thirdperson or false)
-        TrackLine("thirdperson root bone", track.debugThirdPersonRootBone or "<not cached>")
-        TrackLine("thirdperson mode", track.debugThirdPersonMode or "<not evaluated>")
-        TrackLine("thirdperson host", track.debugThirdPersonHost or "<not rendered>")
-        TrackLine("thirdperson model", track.debugThirdPersonModel or "<not rendered>")
-        TrackLine("thirdperson model valid", IsValid(track.thirdpersonModel))
-        TrackLine("thirdperson model visible materials", track.thirdpersonModelHasVisibleMaterials)
-        TrackLine("thirdperson model ready frame", track.thirdpersonModelReadyFrame or "<none>")
-        TrackLine("thirdperson model draw frame", track.debugThirdPersonModelDrawFrame or "<none>")
-        TrackLine("thirdperson model distance", track.debugThirdPersonModelDistance or "<none>")
-        TrackLine("last arm target entity", track.debugTargetEntity or "<none>")
-        TrackLine("debugBoneCount", track.debugBoneCount or 0)
-        TrackLine("gun mode", track.debugGunMode or "off")
-        TrackLine("gun bones moved", track.debugGunBoneCount or 0)
-
-        local ply = LocalPlayer()
-        local weapon = IsValid(ply) and ply:GetActiveWeapon() or nil
-        local vm = IsValid(ply) and ply:GetViewModel() or nil
-        local handsEnt = IsValid(ply) and ply:GetHands() or nil
-        local renderContext = GCAL:BuildWeaponRenderContext(ply, weapon, vm, handsEnt)
-        vm = renderContext.vm
-
-        if not IsValid(vm) then
-            MsgC(consoleWarn, " - no valid viewmodel entity\n")
-            return
-        end
-
-        TrackLine("weapon strategy", renderContext.strategy_id)
-
-        local flip = GetLegacyFlipState(weapon)
-        if IsValid(weapon) then
-            TrackLine("weapon class", weapon:GetClass())
-            TrackLine("ViewModelFlipDefault", flip.lefty)
-            TrackLine("ViewModelFlip", flip.flippedNow)
-            TrackLine("flipmode", flip.flipmode)
-            TrackLine("legacy target side", flip.targetSide)
-        end
-
-        vm:SetupBones()
-        if IsValid(handsEnt) then handsEnt:SetupBones() end
-        if IsValid(track.model) then track.model:SetupBones() end
-
-        local targetBones = track.bones or {}
-        if track.data and track.data.legacy then
-            targetBones = flip.targetBones
-        end
-
-        local targetEnt = GCAL:ResolveArmTarget(renderContext, targetBones)
-        if not IsValid(targetEnt) then
-            MsgC(consoleWarn, " - no valid arm target entity\n")
-            return
-        end
-
-        TrackLine("arm target entity", targetEnt)
-
-        local matched = 0
-        local samples = 0
-        for k, boneName in ipairs(track.bones or {}) do
-            local targetBoneName = boneName
-            if track.data and track.data.legacy then
-                targetBoneName = flip.targetBones[k] or boneName
-            end
-            local targetBone = targetEnt:LookupBone(targetBoneName)
-            local sourceBoneName = track.sourceBones and track.sourceBones[k] or boneName
-            if sourceBoneName == ULNA_L then sourceBoneName = FOREARM_L end
-            local modelBone = IsValid(track.model) and track.model:LookupBone(sourceBoneName) or nil
-            if targetBone ~= nil and targetBone >= 0 and modelBone ~= nil and modelBone >= 0 then
-                matched = matched + 1
-                MsgC(consoleText, "   * " .. tostring(targetBoneName) .. " <- " .. tostring(sourceBoneName) .. "\n")
-
-                if samples < 3 then
-                    local targetMatrix = targetEnt:GetBoneMatrix(targetBone)
-                    local sourceMatrix = track.model:GetBoneMatrix(modelBone)
-                    if targetMatrix and sourceMatrix then
-                        local targetPos = targetMatrix:GetTranslation()
-                        local sourcePos = sourceMatrix:GetTranslation()
-                        local delta = sourcePos - targetPos
-                        MsgC(consoleDelta, "     source-target delta: "
-                            .. string.format("%.3f, %.3f, %.3f", delta.x, delta.y, delta.z) .. "\n")
-                        samples = samples + 1
-                    end
-                end
-            end
-        end
-
-        TrackLine("matched bones", matched)
-    end, nil, "Debug an active GCAL track. Usage: gcal_debug_track [track]")
-
-    concommand.Add("gcal_stop", function(_, _, args)
-        local trackID = args[1]
-
-        if trackID and trackID ~= "" then
-            GCAL:StopTrack(trackID)
-            MsgC(consoleTitle, "[GCAL] Stopped track " .. tostring(trackID) .. "\n")
-            return
-        end
-
-        local stopped = 0
-        for _, activeTrackID in ipairs(GCAL:GetActiveTrackIDs()) do
-            GCAL:StopTrack(activeTrackID)
-            stopped = stopped + 1
-        end
-        table.Empty(GCAL.QueuedAnims)
-
-        MsgC(consoleTitle, "[GCAL] Stopped " .. tostring(stopped) .. " active track(s)\n")
-    end, nil, "Stop one GCAL track, or every active track when no track is provided. Usage: gcal_stop [track]")
+    GCAL.DebugInternal.SnapshotTrackIDs = SnapshotTrackIDs
+    GCAL.DebugInternal.GetLegacyFlipState = GetLegacyFlipState
+    GCAL.DebugInternal.NormalizeModelPath = NormalizeModelPath
+    GCAL.DebugInternal.ULNA_L = ULNA_L
+    GCAL.DebugInternal.FOREARM_L = FOREARM_L
 
     net.Receive("VManip_SimplePlay", function()
         local anim = net.ReadString()

@@ -154,16 +154,12 @@ function VManip:RegisterAnim(arg1, arg2, arg3)
     local name, data = ParseRegisterArgs(arg1, arg2, arg3)
     if not name or not data then return end
 
-    if CLIENT and GCAL.Debug:GetBool() then
-        print("[GCAL DEBUG] Legacy VManip registration request for:", name)
-    end
+    GCAL.DebugInternal.Log("detail", "Legacy VManip registration for '" .. tostring(name) .. "'")
 
     local existing = GCAL.Anims[name]
     if istable(existing) and existing ~= data and not existing.legacy and not existing.__gcal_pending then
-        if CLIENT and GCAL.Debug:GetBool() then
-            print("[GCAL DEBUG] Skipped legacy VManip registration, '" .. tostring(name) .. "' is already registered natively by "
-                .. tostring(existing.addon_name))
-        end
+        GCAL.DebugInternal.Log("info", "Skipped legacy VManip registration of '" .. tostring(name)
+            .. "', which " .. tostring(existing.addon_name) .. " registers natively")
         return
     end
 
@@ -327,9 +323,7 @@ function VMLegs:RegisterAnim(arg1, arg2, arg3)
     local name, data = ParseRegisterArgs(arg1, arg2, arg3)
     if not name or not data then return end
 
-    if CLIENT and GCAL.Debug:GetBool() then
-        print("[GCAL DEBUG] Legacy VMLegs registration request for:", name)
-    end
+    GCAL.DebugInternal.Log("detail", "Legacy VMLegs registration for '" .. tostring(name) .. "'")
 
     GCAL:RegisterAnim("legs_" .. name, {
         model = data.model,

@@ -534,7 +534,8 @@ local function DrawPrideTitle(panel, text, font, x, y, fallbackColor)
 
     surface.SetFont(font)
     local textWidth, textHeight = surface.GetTextSize(text)
-    local screenX, screenY = panel:LocalToScreen(x, y)
+    local screenX, screenY = x, y
+    if panel then screenX, screenY = panel:LocalToScreen(x, y) end
     local stripeWidth = 6
     local phase = (RealTime() * 0.12) % 1
 
@@ -634,6 +635,32 @@ local function PaintLed(x, y, tall, color, frac)
     local fillTall = math.max(1, math.Round(tall * frac))
     draw.RoundedBox(1, x, y + tall - fillTall, 3, fillTall, AlphaTmp(color, 235))
 end
+
+GCAL.Menu.Style = {
+    frame = colFrame,
+    panel = colPanel,
+    line = colLine,
+    text = colText,
+    muted = colMuted,
+    accent = colAccent,
+    warn = colWarn,
+    bad = colBad,
+    titleFont = "GCAL.Menu.Title",
+    subtitleFont = "GCAL.Menu.Subtitle",
+    bodyFont = "GCAL.Menu.Body",
+    smallFont = "GCAL.Menu.Small",
+    AlphaTmp = AlphaTmp,
+    FitText = FitText,
+    PrideEnabled = PrideEnabled,
+    UpdateAccent = UpdateMenuAccent,
+    PaintPill = PaintPill,
+    PaintPrideLine = PaintPrideLine,
+    DrawPrideTitle = DrawPrideTitle,
+    LogoMaterial = function()
+        if PrideEnabled() then return prideLogoMaterial end
+        return logoMaterial
+    end
+}
 
 local activeNamesFrame = -1
 local activeNames = {}
