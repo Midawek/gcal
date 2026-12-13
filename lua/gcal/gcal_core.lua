@@ -110,6 +110,10 @@ if CLIENT then
     }
 
     function GCAL:AnimationAdjustmentCookieKey(name, field)
+        return "gcal_anim_adjust_" .. string.gsub(tostring(name), "[^%w_]", "_") .. "." .. tostring(field)
+    end
+
+    local function LegacyAdjustmentCookieKey(name, field)
         return "gcal_anim_adjust_" .. string.gsub(tostring(name), "[^%w_]", "_") .. "_" .. tostring(field)
     end
 
@@ -125,7 +129,14 @@ if CLIENT then
 
         local value = values[field]
         if value == nil then
-            value = cookie.GetNumber(self:AnimationAdjustmentCookieKey(name, field), 0)
+            local key = self:AnimationAdjustmentCookieKey(name, field)
+            local legacyKey = LegacyAdjustmentCookieKey(name, field)
+            local legacyValue = cookie.GetString(legacyKey)
+            if legacyValue ~= nil then
+                if cookie.GetString(key) == nil then cookie.Set(key, legacyValue) end
+                cookie.Delete(legacyKey)
+            end
+            value = cookie.GetNumber(key, 0)
             values[field] = value
         end
 
@@ -178,6 +189,7 @@ if CLIENT then
 
         for field in pairs(animationAdjustmentFields) do
             cookie.Delete(self:AnimationAdjustmentCookieKey(name, field))
+            cookie.Delete(LegacyAdjustmentCookieKey(name, field))
         end
     end
 
@@ -669,6 +681,19 @@ local GetTPIKOptionsForAnim
 local GetTPIKSequenceName
 local ResolveTPIKSequence
 
+local function TrackWantsThirdPerson(track, data)
+    if GCAL.InternalThirdPersonEnabled and GCAL.ThirdPerson:GetBool() and data.thirdperson ~= false
+        and not data.legacy and (not GCAL.IsAnimTPIKEnabled or GCAL:IsAnimTPIKEnabled(track.name))
+    then
+        return true
+    end
+    return false
+end
+
+local function TrackTPIKSequenceName(track)
+    return GetTPIKSequenceName and GetTPIKSequenceName(track.name) or nil
+end
+
 local function ApplyAnimDataToTrack(track, data)
     local easingInName = data.easing_in or "Legacy"
     local easingOutName = data.easing_out or "Legacy"
@@ -686,10 +711,9 @@ local function ApplyAnimDataToTrack(track, data)
     track.easingOut = easingOutName ~= "Legacy" and GCAL.Lerp.Get(easingOutName) or nil
     track.blendWeight = data.blend_weight
 
-    track.thirdperson = GCAL.InternalThirdPersonEnabled and GCAL.ThirdPerson:GetBool() and data.thirdperson ~= false
-        and not data.legacy and (not GCAL.IsAnimTPIKEnabled or GCAL:IsAnimTPIKEnabled(track.name))
+    track.thirdperson = TrackWantsThirdPerson(track, data)
     track.tpikOptions = GetTPIKOptionsForAnim and GetTPIKOptionsForAnim(track.name) or nil
-    track.tpikSequenceRequested = GetTPIKSequenceName and GetTPIKSequenceName(track.name) or nil
+    track.tpikSequenceRequested = TrackTPIKSequenceName(track)
     track.tpikBoneRules = nil
 
     track.canInterrupt = data.can_interrupt ~= false
@@ -721,6 +745,11 @@ end
 local function RefreshActiveTrack(track, trackID, data)
     if not IsValid(track.model) then return false end
     if track.data and (track.data.thirdperson ~= data.thirdperson or track.data.cambone ~= data.cambone) then
+        return true
+    end
+    if TrackWantsThirdPerson(track, data) ~= track.thirdperson
+        or TrackTPIKSequenceName(track) ~= track.tpikSequenceRequested
+    then
         return true
     end
 
@@ -1372,7 +1401,7 @@ if CLIENT then
         end
 
         local surrogateTrack = { model = surrogateModel, data = surrogate.data }
-        local seqID = ResolveSequence(surrogateTrack, surrogate.name, surrogate.data)
+        local seqID, seqName = ResolveSequence(surrogateTrack, surrogate.name, surrogate.data)
         if seqID == -1 then
             if IsValid(surrogateModel) then surrogateModel:Remove() end
             if IsValid(surrogateCamModel) then surrogateCamModel:Remove() end
@@ -1384,7 +1413,7 @@ if CLIENT then
         track.model = surrogateModel
         track.camModel = surrogateCamModel
         track.seqID = seqID
-        track.sequenceName = surrogate.data.sequence or surrogate.name
+        track.sequenceName = seqName
 
         StartTrackSequence(track)
         GCAL_Log("Legacy fallback: using surrogate animation '" .. tostring(surrogate.name) ..
@@ -2916,9 +2945,6 @@ if CLIENT then
 
     hook.Add("ARC9_TPIK_PostSolve", "GCAL_RenderARC9ThirdPerson", function(weapon, ply)
         if next(GCAL.ActiveTracks) == nil or ply ~= LocalPlayer() then return end
-        local strategy = GCAL:GetWeaponBaseStrategy(ply, weapon)
-        if not strategy then return end
-        if GCAL:GetThirdPersonRenderMethod(ply, weapon, strategy) ~= "arc9_tpik" then return end
 
         RenderThirdPersonTracks(ply, "arc9_tpik", weapon)
     end)
@@ -3427,7 +3453,7 @@ if CLIENT then
         TrackLine("thirdperson", track.thirdperson or false)
         TrackLine("thirdperson root bone", track.debugThirdPersonRootBone or "<not cached>")
         TrackLine("thirdperson mode", track.debugThirdPersonMode or "<not evaluated>")
-        TrackLine("thirdperson host", track.debugThirdPersonHost or "gcal")
+        TrackLine("thirdperson host", track.debugThirdPersonHost or "<not rendered>")
         TrackLine("thirdperson model", track.debugThirdPersonModel or "<not rendered>")
         TrackLine("thirdperson model valid", IsValid(track.thirdpersonModel))
         TrackLine("thirdperson model visible materials", track.thirdpersonModelHasVisibleMaterials)

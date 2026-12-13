@@ -431,7 +431,7 @@ if CLIENT then
         local function PrideChatColor(fraction)
             local scaled = math.Clamp(fraction, 0, 1) * (#prideColors - 1)
             local index = math.min(math.floor(scaled) + 1, #prideColors - 1)
-            local blend = scaled - math.floor(scaled)
+            local blend = scaled - (index - 1)
             local from = prideColors[index]
             local to = prideColors[index + 1]
             local lighten = 0.38

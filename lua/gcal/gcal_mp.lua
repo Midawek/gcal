@@ -346,9 +346,16 @@ hook.Add("PrePlayerDraw", "GCAL_MP_RenderThirdPerson", function(ply)
     if not CanRender(ply) then return end
 
     local weapon = ply:GetActiveWeapon()
-    if GCAL:GetThirdPersonRenderMethod(ply, weapon) == "mwb_tpik" then return end
+    local method = GCAL:GetThirdPersonRenderMethod(ply, weapon)
+    if method == "arc9_tpik" or method == "mwb_tpik" then return end
 
     RenderRemoteTracks(ply, weapon, false)
+end)
+
+hook.Add("ARC9_TPIK_PostSolve", "GCAL_MP_RenderARC9ThirdPerson", function(weapon, ply)
+    if not CanRender(ply) then return end
+
+    RenderRemoteTracks(ply, weapon, true)
 end)
 
 hook.Add("GCALMWBTPIKPostSolve", "GCAL_MP_RenderMWBThirdPerson", function(weapon, ply)

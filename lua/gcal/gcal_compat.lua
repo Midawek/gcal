@@ -480,34 +480,19 @@ if CLIENT then
         resolveViewModel = OwnerViewModel,
         resolveLegsViewModel = OwnerViewModel,
         thirdPersonMethod = function(_, weapon)
-            local arc9TPIK = GetConVar("arc9_tpik")
-            local frame = FrameNumber()
-            local noTPIK
-            if weapon.GCAL_NoTPIKFrame == frame then
-                noTPIK = weapon.GCAL_NoTPIK
-            else
-                noTPIK = weapon.NoTPIK or (ARC9 and ARC9.NoTPIK)
-                if not noTPIK and weapon.GetProcessedValue then
-                    local ok, processedNoTPIK = pcall(weapon.GetProcessedValue, weapon, "NoTPIK", true)
-                    if ok then noTPIK = processedNoTPIK end
-                end
-                weapon.GCAL_NoTPIKFrame = frame
-                weapon.GCAL_NoTPIK = noTPIK
-            end
-
-            local canUseARC9TPIK = ARC9
-                and ARC9.TPIK
-                and ARC9.TPIK.NativeExtensionPoints
-                and isfunction(ARC9.TPIK.GetIKTargets)
-                and (not arc9TPIK or arc9TPIK:GetBool())
-
-            if canUseARC9TPIK and not noTPIK then return "arc9_tpik" end
+            -- ARC9 skips its solve in many cases, so only defer to it while PostSolve keeps firing.
+            local solveFrame = weapon.GCAL_ARC9TPIKSolveFrame
+            if solveFrame and solveFrame >= FrameNumber() - 1 then return "arc9_tpik" end
             return "normal"
         end,
         prePlayAnim = function(_, weapon)
             if weapon.GetReloading and weapon:GetReloading() then return false end
         end
     })
+
+    hook.Add("ARC9_TPIK_PostSolve", "GCAL_ARC9TPIKSolveFrame", function(weapon)
+        if IsValid(weapon) then weapon.GCAL_ARC9TPIKSolveFrame = FrameNumber() end
+    end)
 
     GCAL.MWBTPIKWrappers = GCAL.MWBTPIKWrappers or {}
     local mwbWrappers = GCAL.MWBTPIKWrappers
